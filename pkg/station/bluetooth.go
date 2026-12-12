@@ -43,18 +43,20 @@ func (bt *Bluetooth) StreamCmd() *exec.Cmd {
 }
 
 func (bt *Bluetooth) Status() Status {
-	sc := `bluetoothctl paired-devices |
-cut -f2 -d' '|
-while read -r uuid
-do
-    info=$(bluetoothctl info $uuid)
-	if echo "$info" | grep -q "Connected: yes"; then
-	   echo "$info" | grep "Name" | cut -f2 -d' '
-   fi
-done
+	py := `from gi.repository import Gio
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+res = bus.call_sync(
+    "org.bluez", "/", "org.freedesktop.DBus.ObjectManager",
+    "GetManagedObjects", None, None, Gio.DBusCallFlags.NONE, -1, None
+)
+for ifaces in res.unpack()[0].values():
+    dev = ifaces.get("org.bluez.Device1")
+    if dev and dev.get("Connected"):
+        print(dev.get("Name") or dev.get("Alias") or "")
+        break
 `
 
-	cmd := exec.Command("bash", "-c", sc)
+	cmd := exec.Command("python3", "-c", py)
 	out, err := cmd.Output()
 	log.Printf("got bluetooth status %q %v", string(out), err)
 	if err != nil {
