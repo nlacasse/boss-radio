@@ -3,23 +3,25 @@ package station
 import (
 	"bytes"
 	_ "embed"
-	"encoding/json"
+	"encoding/xml"
 	"image"
 	_ "image/gif"
 	"io"
 	"log"
 	"net/http"
 	"os/exec"
+	"strings"
+	"time"
 )
 
 //go:embed images/wfmu.gif
 var wfmuLogoBytes []byte
 
-type wfmuStatus struct {
-	Show   string `json:"show"`
-	Album  string `json:"album"`
-	Artist string `json:"artist"`
-	Title  string `json:"title"`
+type wfmuLive struct {
+	Show   string `xml:"show"`
+	Artist string `xml:"artist"`
+	Title  string `xml:"title"`
+	Album  string `xml:"album"`
 }
 
 type Wfmu struct {
@@ -55,7 +57,8 @@ func (wfmu *Wfmu) StreamCmd() *exec.Cmd {
 func (wfmu *Wfmu) Status() Status {
 	var s Status
 
-	resp, err := http.Get("https://wfmu.org/wp-content/themes/wfmu-theme/status/main.json")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://wfmu.org/currentliveshows.php?xml=1")
 	if err != nil {
 		s.Show = err.Error()
 		return s
@@ -67,29 +70,15 @@ func (wfmu *Wfmu) Status() Status {
 		return s
 	}
 
-	var f interface{}
-	if err := json.Unmarshal(body, &f); err != nil {
+	var live wfmuLive
+	if err := xml.Unmarshal(body, &live); err != nil {
 		s.Show = err.Error()
 		return s
 	}
 
-	m, ok := f.(map[string]interface{})
-	if !ok {
-		return s
-	}
-
-	if show, ok := m["show"].(string); ok {
-		s.Show = show
-	}
-	if album, ok := m["album"].(string); ok {
-		s.Album = album
-	}
-	if artist, ok := m["artist"].(string); ok {
-		s.Artist = artist
-	}
-	if track, ok := m["title"].(string); ok {
-		s.Artist = track
-	}
+	s.Show = strings.TrimSpace(live.Show)
+	s.Artist = strings.TrimSpace(live.Artist)
+	s.Track = strings.TrimSpace(live.Title)
+	s.Album = strings.TrimSpace(live.Album)
 	return s
-
 }
