@@ -676,6 +676,28 @@ const tpl = `<!DOCTYPE html>
 			border-color: rgba(255, 36, 56, 0.7);
 		}
 
+		.screen.glitching {
+			animation: screen-tear 280ms steps(2, end);
+			box-shadow:
+				inset 0 0 26px rgba(255, 36, 56, 0.32),
+				0 0 18px rgba(255, 36, 56, 0.35);
+		}
+
+		.screen.glitching .station-name {
+			text-shadow:
+				-3px 0 #ff2438,
+				3px 0 rgba(0, 255, 220, 0.7),
+				0 0 14px rgba(255, 36, 56, 0.9);
+		}
+
+		@keyframes screen-tear {
+			0%   { transform: skewX(0deg); }
+			25%  { transform: skewX(-4deg) translateX(2px); }
+			50%  { transform: skewX(3deg) translateX(-2px); }
+			75%  { transform: skewX(-2deg) translateX(1px); }
+			100% { transform: skewX(0deg); }
+		}
+
 		@keyframes flicker {
 			0%, 19%, 21%, 63%, 65%, 100% { opacity: 1; }
 			20%, 64% { opacity: 0.45; }
@@ -774,6 +796,32 @@ const tpl = `<!DOCTYPE html>
 		const powerLabel = document.getElementById('power-label');
 
 		let inFlight = 0;
+		let lastStation = (screen.querySelector('.station-name') || {}).textContent || '';
+		let glitchTimer = null;
+		const glitchChars = '█▓▒░/#%@01';
+
+		function triggerSignalLock(targetEl, finalText) {
+			if (glitchTimer) clearInterval(glitchTimer);
+			screen.classList.add('glitching');
+			let step = 0;
+			const total = 8;
+			glitchTimer = setInterval(function() {
+				step++;
+				if (step >= total) {
+					clearInterval(glitchTimer);
+					glitchTimer = null;
+					targetEl.textContent = finalText;
+					screen.classList.remove('glitching');
+					return;
+				}
+				const locked = Math.floor((step / total) * finalText.length);
+				let out = finalText.slice(0, locked);
+				for (let i = locked; i < finalText.length; i++) {
+					out += finalText[i] === ' ' ? ' ' : glitchChars[Math.floor(Math.random() * glitchChars.length)];
+				}
+				targetEl.textContent = out;
+			}, 36);
+		}
 
 		function el(tag, cls, text) {
 			const node = document.createElement(tag);
@@ -791,13 +839,20 @@ const tpl = `<!DOCTYPE html>
 
 			screen.textContent = '';
 			if (st.power) {
-				screen.appendChild(el('div', 'station-name', st.name || ''));
+				const name = st.name || '';
+				const titleEl = el('div', 'station-name', name);
+				screen.appendChild(titleEl);
+				if (name && name !== lastStation) {
+					triggerSignalLock(titleEl, name);
+				}
+				lastStation = name;
 				const meta = st.status || {};
 				if (meta.Show) screen.appendChild(el('div', 'meta', meta.Show));
 				if (meta.Artist) screen.appendChild(el('div', 'meta', meta.Artist));
 				if (meta.Track) screen.appendChild(el('div', 'meta sub', meta.Track));
 				if (meta.Album) screen.appendChild(el('div', 'meta sub', meta.Album));
 			} else {
+				lastStation = '';
 				const sb = el('div', 'standby', '// NO SIGNAL //');
 				sb.appendChild(el('small', '', 'CARRIER DECAYED'));
 				screen.appendChild(sb);
