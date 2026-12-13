@@ -3,6 +3,7 @@ package station
 import (
 	"bytes"
 	_ "embed"
+	"encoding/json"
 	"image"
 	_ "image/gif"
 	"log"
@@ -43,17 +44,37 @@ func (bt *Bluetooth) StreamCmd() *exec.Cmd {
 }
 
 func (bt *Bluetooth) Status() Status {
-	py := `from gi.repository import Gio
+	py := `import json
+from gi.repository import Gio
+
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 res = bus.call_sync(
     "org.bluez", "/", "org.freedesktop.DBus.ObjectManager",
     "GetManagedObjects", None, None, Gio.DBusCallFlags.NONE, -1, None
 )
-for ifaces in res.unpack()[0].values():
+objs = res.unpack()[0]
+
+dev_path = None
+out = {"Show": "", "Artist": "", "Track": "", "Album": ""}
+
+for path, ifaces in objs.items():
     dev = ifaces.get("org.bluez.Device1")
     if dev and dev.get("Connected"):
-        print(dev.get("Name") or dev.get("Alias") or "")
+        dev_path = path
+        out["Show"] = dev.get("Name") or dev.get("Alias") or ""
         break
+
+if dev_path:
+    for path, ifaces in objs.items():
+        player = ifaces.get("org.bluez.MediaPlayer1")
+        if player and (path.startswith(dev_path + "/") or player.get("Device") == dev_path):
+            track = player.get("Track") or {}
+            out["Artist"] = str(track.get("Artist") or "")
+            out["Track"] = str(track.get("Title") or "")
+            out["Album"] = str(track.get("Album") or "")
+            break
+
+print(json.dumps(out))
 `
 
 	cmd := exec.Command("python3", "-c", py)
@@ -64,7 +85,15 @@ for ifaces in res.unpack()[0].values():
 		return Status{}
 	}
 
-	return Status{
-		Show: strings.TrimSpace(string(out)),
+	var s Status
+	if err := json.Unmarshal(out, &s); err != nil {
+		log.Printf("bluetooth status json failed: %v", err)
+		return Status{}
 	}
+
+	s.Show = strings.TrimSpace(s.Show)
+	s.Artist = strings.TrimSpace(s.Artist)
+	s.Track = strings.TrimSpace(s.Track)
+	s.Album = strings.TrimSpace(s.Album)
+	return s
 }
