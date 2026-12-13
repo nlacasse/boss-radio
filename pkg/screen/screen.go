@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
-	"math/rand"
 	"sync"
 	"time"
 
@@ -89,24 +88,6 @@ func (s *Screen) Clear() {
 func (s *Screen) clearLocked() {
 	img := image.NewGray(image.Rect(0, 0, 128, 64))
 	s.dev.Draw(img.Bounds(), img, image.Point{X: 0, Y: 0})
-}
-
-// DrawStatic flashes random pixel snow across the OLED like analog TV/radio static.
-func (s *Screen) DrawStatic(frames int, frameDelay time.Duration) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	bounds := s.dev.Bounds()
-	img := image1bit.NewVerticalLSB(bounds)
-	for f := 0; f < frames; f++ {
-		for i := range img.Pix {
-			img.Pix[i] = byte(rand.Intn(256))
-		}
-		s.dev.Draw(bounds, img, image.Point{})
-		if f+1 < frames {
-			time.Sleep(frameDelay)
-		}
-	}
 }
 
 // convert resizes and converts to black and white an image while keeping
