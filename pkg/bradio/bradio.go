@@ -96,8 +96,7 @@ func (br *BossRadio) power() error {
 	if br.state == stateOn {
 		// Turning off.
 		br.state = stateOff
-		br.cmd.Process.Kill()
-		br.cmd = nil
+		br.stop()
 		return nil
 	}
 
@@ -275,8 +274,11 @@ func (br *BossRadio) stop() {
 	if br.cmd == nil {
 		return
 	}
-	br.cmd.Process.Kill()
-	br.cmd.Process.Release()
+	if br.cmd.Process != nil {
+		_ = br.cmd.Process.Kill()
+	}
+	_ = br.cmd.Wait()
+	br.cmd = nil
 }
 
 func (br *BossRadio) Destroy() {
