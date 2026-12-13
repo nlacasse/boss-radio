@@ -4,22 +4,26 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"image"
 	_ "image/gif"
 	"io"
 	"log"
 	"net/http"
 	"os/exec"
+	"strings"
+	"time"
 )
 
 //go:embed images/kfjc-devil.gif
 var kfjcLogoBytes []byte
 
 type kfjcStatus struct {
-	AirName    string `json:"air_name"`
-	Album      string `json:"album"`
-	Artist     string `json:"artist"`
-	TrackTitle string `json:"track_title"`
+	ProgramName string `json:"program_name"`
+	AirName     string `json:"air_name"`
+	Album       string `json:"album"`
+	Artist      string `json:"artist"`
+	TrackTitle  string `json:"track_title"`
 }
 
 type Kfjc struct {
@@ -55,7 +59,8 @@ func (kfjc *Kfjc) StreamCmd() *exec.Cmd {
 func (kfjc *Kfjc) Status() Status {
 	var s Status
 
-	resp, err := http.Get("https://kfjc.org/api/playlists/current.php")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://kfjc.org/api/playlists/current.php")
 	if err != nil {
 		s.Show = err.Error()
 		return s
@@ -73,10 +78,19 @@ func (kfjc *Kfjc) Status() Status {
 		return s
 	}
 
+	prog := strings.TrimSpace(ks.ProgramName)
+	air := strings.TrimSpace(ks.AirName)
+	show := air
+	if prog != "" && air != "" && prog != air {
+		show = fmt.Sprintf("%s (%s)", prog, air)
+	} else if prog != "" {
+		show = prog
+	}
+
 	return Status{
-		Show:   ks.AirName,
-		Album:  ks.Album,
-		Artist: ks.Artist,
-		Track:  ks.TrackTitle,
+		Show:   show,
+		Album:  strings.TrimSpace(ks.Album),
+		Artist: strings.TrimSpace(ks.Artist),
+		Track:  strings.TrimSpace(ks.TrackTitle),
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
+	"time"
 )
 
 //go:embed images/nts1.gif
@@ -94,7 +95,8 @@ func (nts *Nts) StreamCmd() *exec.Cmd {
 func (nts *Nts) Status() Status {
 	var s Status
 
-	resp, err := http.Get("https://www.nts.live/api/v2/live")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://www.nts.live/api/v2/live")
 	if err != nil {
 		s.Show = err.Error()
 		return s

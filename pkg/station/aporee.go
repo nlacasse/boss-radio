@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
+	"time"
 )
 
 //go:embed images/aporee.gif
@@ -55,7 +56,8 @@ func (aporee *Aporee) StreamCmd() *exec.Cmd {
 func (aporee *Aporee) Status() Status {
 	var s Status
 
-	resp, err := http.Get("https://radio.aporee.org/spool/meta.js")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://radio.aporee.org/spool/meta.js")
 	if err != nil {
 		s.Show = err.Error()
 		return s
