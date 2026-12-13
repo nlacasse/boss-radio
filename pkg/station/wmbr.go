@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"image"
 	_ "image/gif"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/text/encoding/ianaindex"
 )
@@ -20,12 +23,23 @@ import (
 //go:embed images/wmbr.gif
 var wmbrLogoBytes []byte
 
+var (
+	wmbrNonASCIIRe = regexp.MustCompile(`[[:^ascii:]]`)
+	wmbrRecentRe   = regexp.MustCompile(`(?is)<(?:p|div)[^>]*class=["']?recent["']?[^>]*>(.*?)</(?:p|div)>`)
+	wmbrTagRe      = regexp.MustCompile(`<[^>]*>`)
+	wmbrTimeRe     = regexp.MustCompile(`(?i)^\d{1,2}:\d{2}\s*(?:am|pm|a|p)?\s*[-:]?\s*`)
+)
+
 type wmbrInfo struct {
 	XMLName   xml.Name `xml:"wmbrinfo"`
 	Showname  string   `xml:"showname_ascii"`
-	Showhosts string   `xml:showhosts_ascii"`
+	Showhosts string   `xml:"showhosts_ascii"`
 	Temp      string   `xml:"temp"`
 	Weather   string   `xml:"wx"`
+}
+
+type wmbrDynamic struct {
+	Plays string `xml:"wmbr_plays"`
 }
 
 type Wmbr struct {
@@ -61,10 +75,52 @@ func (wmbr *Wmbr) StreamCmd() *exec.Cmd {
 	return exec.Command("mpv", "-no-video", str)
 }
 
+func fetchWmbrLatestPlay(client *http.Client) (artist, track string) {
+	resp, err := client.Get("https://wmbr.org/dynamic.xml")
+	if err != nil {
+		log.Printf("wmbr dynamic.xml fetch failed: %v", err)
+		return "", ""
+	}
+	defer resp.Body.Close()
+
+	var dyn wmbrDynamic
+	if err := xml.NewDecoder(resp.Body).Decode(&dyn); err != nil {
+		log.Printf("wmbr dynamic.xml decode failed: %v", err)
+		return "", ""
+	}
+
+	plays := strings.TrimSpace(dyn.Plays)
+	if plays == "" || strings.Contains(strings.ToLower(plays), "no current playlist") {
+		return "", ""
+	}
+
+	m := wmbrRecentRe.FindStringSubmatch(plays)
+	if len(m) < 2 {
+		return "", ""
+	}
+
+	text := wmbrTagRe.ReplaceAllString(m[1], " ")
+	text = html.UnescapeString(text)
+	text = strings.Join(strings.Fields(text), " ")
+	text = strings.TrimSpace(wmbrTimeRe.ReplaceAllString(text, ""))
+	if text == "" {
+		return "", ""
+	}
+
+	if a, t, ok := strings.Cut(text, ":"); ok {
+		return strings.TrimSpace(a), strings.TrimSpace(t)
+	}
+	if a, t, ok := strings.Cut(text, " - "); ok {
+		return strings.TrimSpace(a), strings.TrimSpace(t)
+	}
+	return "", text
+}
+
 func (wmbr *Wmbr) Status() Status {
 	var s Status
 
-	resp, err := http.Get("https://wmbr.org/cgi-bin/xmlinfo")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://wmbr.org/cgi-bin/xmlinfo")
 	if err != nil {
 		s.Show = err.Error()
 		return s
@@ -91,12 +147,18 @@ func (wmbr *Wmbr) Status() Status {
 		return s
 	}
 
-	re := regexp.MustCompile("[[:^ascii:]]")
+	s.Show = strings.TrimSpace(wi.Showname)
+	host := strings.TrimSpace(wi.Showhosts)
 
-	return Status{
-		Show:   wi.Showname,
-		Artist: wi.Showhosts,
-		Track:  re.ReplaceAllLiteralString(wi.Temp, ""),
-		Album:  wi.Weather,
+	if artist, track := fetchWmbrLatestPlay(client); artist != "" || track != "" {
+		s.Artist = artist
+		s.Track = track
+		s.Album = host
+		return s
 	}
+
+	s.Artist = host
+	s.Track = strings.TrimSpace(wmbrNonASCIIRe.ReplaceAllLiteralString(wi.Temp, ""))
+	s.Album = strings.TrimSpace(wi.Weather)
+	return s
 }
