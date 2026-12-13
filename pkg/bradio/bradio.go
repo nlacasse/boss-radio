@@ -1,11 +1,15 @@
 package bradio
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"log"
+	"math/rand"
 	"net"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/itchyny/volume-go"
@@ -302,15 +306,71 @@ func (br *BossRadio) showClock() {
 	br.scrn.Draw()
 }
 
+func playStaticBurst() {
+	const (
+		sampleRate = 22050
+		numSamples = sampleRate * 240 / 1000 // 240ms
+	)
+	var buf bytes.Buffer
+	buf.Grow(numSamples * 2)
+
+	var lp, hp float64
+	for i := 0; i < numSamples; i++ {
+		white := rand.Float64()*2 - 1
+		// Occasional analog crackle pop.
+		if rand.Intn(400) == 0 {
+			white *= 2.5
+		}
+		// Simple 1-pole bandpass for AM/shortwave static texture.
+		lp += 0.35 * (white - lp)
+		hp = 0.82 * (hp + lp - white*0.2)
+		sample := lp - hp*0.4
+
+		// Smooth fade-in and fade-out envelope.
+		env := 1.0
+		if i < 400 {
+			env = float64(i) / 400.0
+		} else if i > numSamples-900 {
+			env = float64(numSamples-i) / 900.0
+		}
+
+		v := sample * env * 0.22
+		if v > 1 {
+			v = 1
+		} else if v < -1 {
+			v = -1
+		}
+		_ = binary.Write(&buf, binary.LittleEndian, int16(v*32767))
+	}
+
+	cmd := exec.Command("aplay", "-q", "-f", "S16_LE", "-r", "22050", "-c", "1")
+	cmd.Stdin = &buf
+	_ = cmd.Run()
+}
+
 func (br *BossRadio) play() error {
 	stn := br.stns[br.stnIdx]
 	br.stop()
+
+	// Brief analog static burst + OLED snow while tuning.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		playStaticBurst()
+	}()
+	go func() {
+		defer wg.Done()
+		br.scrn.DrawStatic(4, 55*time.Millisecond)
+	}()
+	wg.Wait()
+
 	br.cmd = stn.StreamCmd()
 	if err := br.cmd.Start(); err != nil {
 		return err
 	}
 
-	// Flash new station logo for a second.
+	// Flash new station logo for a moment.
 	br.scrn.DrawImage(stn.Logo())
 	br.scrn.Freeze(250 * time.Millisecond)
 	return nil
