@@ -1,9 +1,12 @@
 package web
 
 import (
+	"encoding/json"
 	"html/template"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/nlacasse/boss-radio/pkg/events"
@@ -19,9 +22,12 @@ var evMap = map[string]events.Event{
 }
 
 type Status struct {
-	Power  bool
-	Name   string
-	Status station.Status
+	Power      bool           `json:"power"`
+	Name       string         `json:"name"`
+	StationIdx int            `json:"station_idx"`
+	Status     station.Status `json:"status"`
+	Volume     int            `json:"volume"`
+	Stations   []string       `json:"stations"`
 }
 
 type Web struct {
@@ -43,20 +49,63 @@ func (w *Web) Update(status Status) {
 	w.status = status
 }
 
-func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, statusCh <-chan Status) error {
+func wantsJSON(req *http.Request) bool {
+	return req.Header.Get("X-Requested-With") == "fetch" ||
+		strings.Contains(req.Header.Get("Accept"), "application/json")
+}
+
+func writeJSON(res http.ResponseWriter, st Status) {
+	res.Header().Set("Content-Type", "application/json")
+	res.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(res).Encode(st); err != nil {
+		log.Printf("JSON encode failed: %v", err)
+	}
+}
+
+func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, selectCh chan<- int, statusCh <-chan Status) error {
 	t, err := template.New("FreqM0d").Parse(tpl)
 	if err != nil {
 		return err
 	}
+
 	http.HandleFunc("/", func(res http.ResponseWriter, _ *http.Request) {
 		log.Printf("serving /")
 		w.stMu.RLock()
 		st := w.status
-		defer w.stMu.RUnlock()
+		w.stMu.RUnlock()
 		if err := t.Execute(res, st); err != nil {
 			log.Printf("Template failed: %v", err)
 		}
 	})
+
+	http.HandleFunc("/api/status", func(res http.ResponseWriter, _ *http.Request) {
+		w.stMu.RLock()
+		st := w.status
+		w.stMu.RUnlock()
+		writeJSON(res, st)
+	})
+
+	http.HandleFunc("/station", func(res http.ResponseWriter, req *http.Request) {
+		idx, err := strconv.Atoi(req.URL.Query().Get("i"))
+		if err != nil {
+			http.Error(res, "invalid station index", http.StatusBadRequest)
+			return
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		log.Printf("serving /station?i=%d", idx)
+		selectCh <- idx
+		st := <-statusCh
+		w.stMu.Lock()
+		w.status = st
+		w.stMu.Unlock()
+		if wantsJSON(req) {
+			writeJSON(res, st)
+			return
+		}
+		http.Redirect(res, req, "/", http.StatusTemporaryRedirect)
+	})
+
 	for str, ev := range evMap {
 		sstr := str
 		sev := ev
@@ -70,7 +119,11 @@ func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, statusCh <-chan Statu
 			w.stMu.Lock()
 			w.status = st
 			w.stMu.Unlock()
-			http.Redirect(res, req, "/", 307)
+			if wantsJSON(req) {
+				writeJSON(res, st)
+				return
+			}
+			http.Redirect(res, req, "/", http.StatusTemporaryRedirect)
 		})
 	}
 
@@ -85,7 +138,6 @@ const tpl = `<!DOCTYPE html>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 	<meta name="theme-color" content="#070607">
-	<meta http-equiv="refresh" content="10">
 	<title>FreqM0d</title>
 	<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 	<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
@@ -175,12 +227,12 @@ const tpl = `<!DOCTYPE html>
 				inset 0 1px 0 rgba(255, 190, 180, 0.10),
 				inset 0 0 24px rgba(0, 0, 0, 0.52);
 			border-radius: 14px;
-			padding: 18px 16px 20px;
+			padding: 16px 16px 18px;
 			backdrop-filter: blur(1px);
 			-webkit-backdrop-filter: blur(1px);
 			display: flex;
 			flex-direction: column;
-			gap: 16px;
+			gap: 14px;
 		}
 
 		.header {
@@ -238,14 +290,14 @@ const tpl = `<!DOCTYPE html>
 				rgba(5, 3, 4, 0.58);
 			border: 1px solid rgba(255, 36, 56, 0.32);
 			border-radius: 6px;
-			padding: 16px 14px;
-			min-height: 122px;
+			padding: 14px;
+			min-height: 118px;
 			display: flex;
 			flex-direction: column;
 			justify-content: center;
 			gap: 5px;
 			box-shadow:
-				inset 0 0 22px rgba(0, 0, 0, 0.95),
+				inset 0 0 22px rgba(0, 0, 0, 0.92),
 				inset 0 0 6px rgba(255, 36, 56, 0.18);
 			overflow: hidden;
 		}
@@ -265,7 +317,7 @@ const tpl = `<!DOCTYPE html>
 		}
 
 		.station-name {
-			font-size: 1.65rem;
+			font-size: 1.55rem;
 			font-weight: 800;
 			letter-spacing: 0.08em;
 			text-transform: uppercase;
@@ -279,16 +331,16 @@ const tpl = `<!DOCTYPE html>
 		}
 
 		.meta {
-			font-size: 0.92rem;
+			font-size: 0.9rem;
 			color: var(--ash);
-			opacity: 0.9;
+			opacity: 0.92;
 			line-height: 1.3;
 			word-break: break-word;
 			text-shadow: 0 0 6px rgba(255, 36, 56, 0.22);
 		}
 
 		.meta.sub {
-			font-size: 0.82rem;
+			font-size: 0.8rem;
 			color: #a69993;
 		}
 
@@ -307,6 +359,83 @@ const tpl = `<!DOCTYPE html>
 			font-size: 0.7rem;
 			color: var(--ash-dim);
 			letter-spacing: 0.18em;
+		}
+
+		/* Volume meter */
+		.vol-meter {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			font-size: 0.7rem;
+			letter-spacing: 0.16em;
+			color: var(--ash-dim);
+		}
+
+		.vol-track {
+			flex: 1;
+			height: 6px;
+			background: rgba(8, 5, 6, 0.72);
+			border: 1px solid rgba(255, 36, 56, 0.28);
+			border-radius: 2px;
+			overflow: hidden;
+		}
+
+		.vol-fill {
+			height: 100%;
+			background: linear-gradient(90deg, var(--sig-dim), var(--sig));
+			box-shadow: 0 0 8px rgba(255, 36, 56, 0.65);
+			transition: width 120ms ease;
+		}
+
+		.vol-val {
+			min-width: 3.2em;
+			text-align: right;
+			color: var(--ash);
+		}
+
+		/* Quick station preset chips */
+		.presets {
+			display: grid;
+			grid-template-columns: repeat(4, 1fr);
+			gap: 6px;
+		}
+
+		.preset {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			text-align: center;
+			text-decoration: none;
+			min-height: 36px;
+			padding: 4px 2px;
+			font-size: 0.65rem;
+			font-weight: 700;
+			letter-spacing: 0.08em;
+			text-transform: uppercase;
+			color: var(--ash);
+			background: rgba(16, 11, 12, 0.62);
+			border: 1px solid rgba(190, 70, 58, 0.34);
+			clip-path: polygon(
+				4px 0%, 100% 0%, 100% calc(100% - 4px),
+				calc(100% - 4px) 100%, 0% 100%, 0% 4px
+			);
+			user-select: none;
+			-webkit-user-select: none;
+			transition: border-color 80ms ease, background 80ms ease, color 80ms ease, box-shadow 80ms ease;
+		}
+
+		.preset.active {
+			color: #fff;
+			border-color: var(--sig);
+			background: rgba(255, 36, 56, 0.28);
+			box-shadow: 0 0 12px rgba(255, 36, 56, 0.45), inset 0 0 8px rgba(255, 36, 56, 0.3);
+			text-shadow: -1px 0 var(--sig), 1px 0 rgba(0, 255, 220, 0.4);
+		}
+
+		.preset:active {
+			transform: translateY(1px);
+			border-color: var(--sig);
+			background: rgba(255, 36, 56, 0.35);
 		}
 
 		/* Hardware button base */
@@ -332,14 +461,13 @@ const tpl = `<!DOCTYPE html>
 				0 8px 16px rgba(0, 0, 0, 0.75),
 				inset 0 1px 0 rgba(255, 160, 150, 0.12),
 				inset 0 -2px 6px rgba(0, 0, 0, 0.85);
-			min-height: 74px;
+			min-height: 70px;
 			user-select: none;
 			-webkit-user-select: none;
 			transition: transform 60ms ease, box-shadow 80ms ease, border-color 80ms ease, color 80ms ease;
 			overflow: hidden;
 		}
 
-		/* Decayed noise scratch on every keycap */
 		.btn::before {
 			content: "";
 			position: absolute;
@@ -357,7 +485,7 @@ const tpl = `<!DOCTYPE html>
 		}
 
 		.btn .glyph {
-			font-size: 1.45rem;
+			font-size: 1.4rem;
 			line-height: 1;
 			color: var(--sig);
 			text-shadow:
@@ -379,7 +507,6 @@ const tpl = `<!DOCTYPE html>
 			color: #fff;
 		}
 
-		/* Feedback overdrive on press */
 		.btn:active {
 			transform: translateY(3px);
 			border-color: var(--sig);
@@ -404,9 +531,9 @@ const tpl = `<!DOCTYPE html>
 		.dpad {
 			display: grid;
 			grid-template-columns: repeat(3, 1fr);
-			grid-template-rows: repeat(3, 76px);
+			grid-template-rows: repeat(3, 72px);
 			gap: 10px;
-			padding: 4px 0;
+			padding: 2px 0;
 		}
 
 		.dpad .vol-up   { grid-column: 2; grid-row: 1; }
@@ -445,7 +572,7 @@ const tpl = `<!DOCTYPE html>
 
 		.btn-power {
 			width: 100%;
-			min-height: 60px;
+			min-height: 58px;
 			flex-direction: row;
 			gap: 10px;
 			border-color: rgba(255, 36, 56, 0.55);
@@ -461,7 +588,7 @@ const tpl = `<!DOCTYPE html>
 		}
 
 		.btn-power.ignition {
-			min-height: 86px;
+			min-height: 82px;
 			border-color: rgba(255, 36, 56, 0.75);
 			box-shadow:
 				0 5px 0 #050304,
@@ -474,6 +601,14 @@ const tpl = `<!DOCTYPE html>
 			letter-spacing: 0.24em;
 		}
 
+		.hidden {
+			display: none !important;
+		}
+
+		.remote.busy .screen {
+			border-color: rgba(255, 36, 56, 0.7);
+		}
+
 		@keyframes flicker {
 			0%, 19%, 21%, 63%, 65%, 100% { opacity: 1; }
 			20%, 64% { opacity: 0.45; }
@@ -481,16 +616,16 @@ const tpl = `<!DOCTYPE html>
 	</style>
 </head>
 <body>
-	<main class="remote">
+	<main class="remote" id="remote">
 		<header class="header">
 			<div class="brand">FREQ//M0D</div>
 			<div class="led-wrap">
-				<span>{{if .Power}}SIGNAL{{else}}DEAD{{end}}</span>
-				<span class="led{{if .Power}} on{{end}}"></span>
+				<span id="led-text">{{if .Power}}SIGNAL{{else}}DEAD{{end}}</span>
+				<span id="led" class="led{{if .Power}} on{{end}}"></span>
 			</div>
 		</header>
 
-		<section class="screen">
+		<section class="screen" id="screen">
 			{{if .Power}}
 				<div class="station-name">{{.Name}}</div>
 				{{if .Status.Show}}<div class="meta">{{.Status.Show}}</div>{{end}}
@@ -505,13 +640,25 @@ const tpl = `<!DOCTYPE html>
 			{{end}}
 		</section>
 
-		{{if .Power}}
-			<nav class="dpad" aria-label="Radio Controls">
-				<a class="btn vol-up" href="/vol_up" aria-label="Volume Up">
+		<div id="on-controls"{{if not .Power}} class="hidden"{{end}}>
+			<div class="vol-meter" id="vol-meter"{{if lt .Volume 0}} style="display:none"{{end}}>
+				<span>GAIN</span>
+				<div class="vol-track"><div class="vol-fill" id="vol-fill" style="width: {{.Volume}}%"></div></div>
+				<span class="vol-val" id="vol-val">{{.Volume}}%</span>
+			</div>
+
+			<div class="presets" id="presets" style="margin-top: 12px;">
+				{{range $i, $name := .Stations}}
+					<a class="preset{{if eq $i $.StationIdx}} active{{end}}" href="/station?i={{$i}}" data-action="/station?i={{$i}}">{{$name}}</a>
+				{{end}}
+			</div>
+
+			<nav class="dpad" aria-label="Radio Controls" style="margin-top: 12px;">
+				<a class="btn vol-up" href="/vol_up" data-action="/vol_up" aria-label="Volume Up">
 					<span class="glyph">&#9650;</span>
 					<span class="label">VOL +</span>
 				</a>
-				<a class="btn prev" href="/prev" aria-label="Previous Station">
+				<a class="btn prev" href="/prev" data-action="/prev" aria-label="Previous Station">
 					<span class="glyph">&#9664;</span>
 					<span class="label">PREV</span>
 				</a>
@@ -519,30 +666,129 @@ const tpl = `<!DOCTYPE html>
 					<span>&#8767;</span>
 					TUNER
 				</div>
-				<a class="btn next" href="/next" aria-label="Next Station">
+				<a class="btn next" href="/next" data-action="/next" aria-label="Next Station">
 					<span class="glyph">&#9654;</span>
 					<span class="label">NEXT</span>
 				</a>
-				<a class="btn vol-down" href="/vol_down" aria-label="Volume Down">
+				<a class="btn vol-down" href="/vol_down" data-action="/vol_down" aria-label="Volume Down">
 					<span class="glyph">&#9660;</span>
 					<span class="label">VOL &minus;</span>
 				</a>
 			</nav>
-			<div class="power-row">
-				<a class="btn btn-power" href="/power" aria-label="Power Off">
-					<span class="glyph">&#9211;</span>
-					<span class="label">KILL SIGNAL</span>
-				</a>
-			</div>
-		{{else}}
-			<div class="power-row">
-				<a class="btn btn-power ignition" href="/power" aria-label="Power On">
-					<span class="glyph">&#9211;</span>
-					<span class="label">ENGAGE</span>
-				</a>
-			</div>
-		{{end}}
+		</div>
+
+		<div class="power-row">
+			<a id="power-btn" class="btn btn-power{{if not .Power}} ignition{{end}}" href="/power" data-action="/power" aria-label="Power">
+				<span class="glyph">&#9211;</span>
+				<span class="label" id="power-label">{{if .Power}}KILL SIGNAL{{else}}ENGAGE{{end}}</span>
+			</a>
+		</div>
 	</main>
+
+	<script>
+	(function() {
+		const remote = document.getElementById('remote');
+		const screen = document.getElementById('screen');
+		const led = document.getElementById('led');
+		const ledText = document.getElementById('led-text');
+		const onControls = document.getElementById('on-controls');
+		const volMeter = document.getElementById('vol-meter');
+		const volFill = document.getElementById('vol-fill');
+		const volVal = document.getElementById('vol-val');
+		const presets = document.getElementById('presets');
+		const powerBtn = document.getElementById('power-btn');
+		const powerLabel = document.getElementById('power-label');
+
+		let inFlight = 0;
+
+		function el(tag, cls, text) {
+			const node = document.createElement(tag);
+			if (cls) node.className = cls;
+			if (text !== undefined) node.textContent = text;
+			return node;
+		}
+
+		function render(st) {
+			led.classList.toggle('on', !!st.power);
+			ledText.textContent = st.power ? 'SIGNAL' : 'DEAD';
+			onControls.classList.toggle('hidden', !st.power);
+			powerBtn.classList.toggle('ignition', !st.power);
+			powerLabel.textContent = st.power ? 'KILL SIGNAL' : 'ENGAGE';
+
+			screen.textContent = '';
+			if (st.power) {
+				screen.appendChild(el('div', 'station-name', st.name || ''));
+				const meta = st.status || {};
+				if (meta.Show) screen.appendChild(el('div', 'meta', meta.Show));
+				if (meta.Artist) screen.appendChild(el('div', 'meta', meta.Artist));
+				if (meta.Track) screen.appendChild(el('div', 'meta sub', meta.Track));
+				if (meta.Album) screen.appendChild(el('div', 'meta sub', meta.Album));
+			} else {
+				const sb = el('div', 'standby', '// NO SIGNAL //');
+				sb.appendChild(el('small', '', 'CARRIER DECAYED'));
+				screen.appendChild(sb);
+			}
+
+			if (typeof st.volume === 'number' && st.volume >= 0) {
+				volMeter.style.display = '';
+				const v = Math.max(0, Math.min(100, st.volume));
+				volFill.style.width = v + '%';
+				volVal.textContent = v + '%';
+			} else {
+				volMeter.style.display = 'none';
+			}
+
+			if (Array.isArray(st.stations)) {
+				presets.textContent = '';
+				st.stations.forEach(function(name, i) {
+					const a = el('a', 'preset' + (i === st.station_idx ? ' active' : ''), name);
+					a.href = '/station?i=' + i;
+					a.dataset.action = '/station?i=' + i;
+					presets.appendChild(a);
+				});
+			}
+		}
+
+		async function sendAction(url) {
+			inFlight++;
+			remote.classList.add('busy');
+			try {
+				const res = await fetch(url, {
+					headers: { 'X-Requested-With': 'fetch', 'Accept': 'application/json' },
+					cache: 'no-store'
+				});
+				if (res.ok) {
+					render(await res.json());
+				}
+			} catch (e) {
+				console.error(e);
+			} finally {
+				inFlight--;
+				if (inFlight <= 0) {
+					inFlight = 0;
+					remote.classList.remove('busy');
+				}
+			}
+		}
+
+		remote.addEventListener('click', function(ev) {
+			const link = ev.target.closest('a[data-action]');
+			if (!link) return;
+			ev.preventDefault();
+			sendAction(link.dataset.action);
+		});
+
+		setInterval(async function() {
+			if (inFlight > 0 || document.hidden) return;
+			try {
+				const res = await fetch('/api/status', { cache: 'no-store' });
+				if (res.ok && inFlight === 0) {
+					render(await res.json());
+				}
+			} catch (e) {}
+		}, 5000);
+	})();
+	</script>
 </body>
 </html>
 `

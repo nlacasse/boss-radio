@@ -75,6 +75,41 @@ func (br *BossRadio) turnDial(dt dialTurn) error {
 	return nil
 }
 
+func (br *BossRadio) selectStation(idx int) error {
+	if idx < 0 || idx >= len(br.stns) {
+		return nil
+	}
+	br.stnIdx = idx
+	br.state = stateOn
+	if err := br.play(); err != nil {
+		return err
+	}
+	br.updateStatus()
+	return nil
+}
+
+func (br *BossRadio) webStatus() web.Status {
+	names := make([]string, len(br.stns))
+	for i, s := range br.stns {
+		names[i] = s.Name()
+	}
+	vol, err := volume.GetVolume()
+	if err != nil {
+		vol = -1
+	}
+	st := web.Status{
+		Power:      br.state == stateOn,
+		StationIdx: br.stnIdx,
+		Volume:     vol,
+		Stations:   names,
+	}
+	if br.state == stateOn {
+		st.Name = br.stns[br.stnIdx].Name()
+		st.Status = br.curStatus
+	}
+	return st
+}
+
 func (br *BossRadio) turnVolume(delta int) error {
 	if err := volume.IncreaseVolume(delta); err != nil {
 		return err
@@ -116,6 +151,7 @@ func (br *BossRadio) isOff() bool {
 func (br *BossRadio) Run() error {
 	eventCh := make(chan events.Event)
 	webEventCh := make(chan events.Event)
+	webSelectCh := make(chan int)
 	webStatusCh := make(chan web.Status)
 	if err := br.btn.Listen(eventCh); err != nil {
 		return fmt.Errorf("Button.Listen failed: %w", err)
@@ -123,7 +159,8 @@ func (br *BossRadio) Run() error {
 	if err := br.remote.Listen(eventCh); err != nil {
 		return fmt.Errorf("Remote.Listen failed: %w", err)
 	}
-	if err := br.web.ListenAndUpdate(webEventCh, webStatusCh); err != nil {
+	br.web.Update(br.webStatus())
+	if err := br.web.ListenAndUpdate(webEventCh, webSelectCh, webStatusCh); err != nil {
 		return fmt.Errorf("Web.Listen failed: %w", err)
 	}
 	defer br.stop()
@@ -141,35 +178,27 @@ func (br *BossRadio) Run() error {
 			if err := br.handleEvent(ev); err != nil {
 				return err
 			}
+			br.web.Update(br.webStatus())
 
 		case ev := <-webEventCh:
 			log.Printf("got web event %v", ev)
 			if err := br.handleEvent(ev); err != nil {
 				return err
 			}
-			if br.state == stateOff {
-				webStatusCh <- web.Status{}
-			} else {
-				stn := br.stns[br.stnIdx]
-				webStatusCh <- web.Status{
-					Power:  true,
-					Name:   stn.Name(),
-					Status: br.curStatus,
-				}
+			webStatusCh <- br.webStatus()
+
+		case idx := <-webSelectCh:
+			log.Printf("got web station select %d", idx)
+			if err := br.selectStation(idx); err != nil {
+				return err
 			}
+			webStatusCh <- br.webStatus()
 
 		case <-statusUpdateTicker.C:
-			st := web.Status{}
 			if br.state == stateOn {
 				br.updateStatus()
-				stn := br.stns[br.stnIdx]
-				st = web.Status{
-					Power:  true,
-					Name:   stn.Name(),
-					Status: br.curStatus,
-				}
 			}
-			br.web.Update(st)
+			br.web.Update(br.webStatus())
 		}
 
 		br.updateDisplay()
