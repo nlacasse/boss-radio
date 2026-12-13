@@ -28,6 +28,7 @@ type Status struct {
 	Status     station.Status `json:"status"`
 	Volume     int            `json:"volume"`
 	Stations   []string       `json:"stations"`
+	FX         string         `json:"fx"`
 }
 
 type Web struct {
@@ -62,7 +63,7 @@ func writeJSON(res http.ResponseWriter, st Status) {
 	}
 }
 
-func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, selectCh chan<- int, statusCh <-chan Status) error {
+func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, selectCh chan<- int, fxCh chan<- struct{}, statusCh <-chan Status) error {
 	t, err := template.New("FreqM0d").Parse(tpl)
 	if err != nil {
 		return err
@@ -95,6 +96,22 @@ func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, selectCh chan<- int, 
 		defer w.mu.Unlock()
 		log.Printf("serving /station?i=%d", idx)
 		selectCh <- idx
+		st := <-statusCh
+		w.stMu.Lock()
+		w.status = st
+		w.stMu.Unlock()
+		if wantsJSON(req) {
+			writeJSON(res, st)
+			return
+		}
+		http.Redirect(res, req, "/", http.StatusTemporaryRedirect)
+	})
+
+	http.HandleFunc("/fx", func(res http.ResponseWriter, req *http.Request) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		log.Printf("serving /fx")
+		fxCh <- struct{}{}
 		st := <-statusCh
 		w.stMu.Lock()
 		w.status = st
@@ -438,6 +455,56 @@ const tpl = `<!DOCTYPE html>
 			background: rgba(255, 36, 56, 0.35);
 		}
 
+		/* FX decay circuit toggle */
+		.fx-btn {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			width: 100%;
+			min-height: 40px;
+			padding: 6px 12px;
+			margin-top: 10px;
+			text-decoration: none;
+			font-size: 0.72rem;
+			font-weight: 700;
+			letter-spacing: 0.16em;
+			text-transform: uppercase;
+			color: var(--ash);
+			background: rgba(16, 11, 12, 0.64);
+			border: 1px solid rgba(190, 70, 58, 0.38);
+			clip-path: polygon(
+				5px 0%, 100% 0%, 100% calc(100% - 5px),
+				calc(100% - 5px) 100%, 0% 100%, 0% 5px
+			);
+			user-select: none;
+			-webkit-user-select: none;
+			transition: border-color 80ms ease, background 80ms ease, box-shadow 80ms ease;
+		}
+
+		.fx-btn .fx-tag {
+			color: var(--ash-dim);
+		}
+
+		.fx-btn .fx-mode {
+			color: var(--ash);
+		}
+
+		.fx-btn.engaged {
+			border-color: var(--sig);
+			background: rgba(255, 36, 56, 0.22);
+			box-shadow: 0 0 14px rgba(255, 36, 56, 0.38), inset 0 0 10px rgba(255, 36, 56, 0.22);
+		}
+
+		.fx-btn.engaged .fx-mode {
+			color: #fff;
+			text-shadow: -1px 0 var(--sig), 1px 0 rgba(0, 255, 220, 0.5);
+		}
+
+		.fx-btn:active {
+			transform: translateY(1px);
+			border-color: var(--sig);
+		}
+
 		/* Hardware button base */
 		.btn {
 			position: relative;
@@ -653,6 +720,11 @@ const tpl = `<!DOCTYPE html>
 				{{end}}
 			</div>
 
+			<a id="fx-btn" class="fx-btn{{if and .FX (ne .FX "CLEAN")}} engaged{{end}}" href="/fx" data-action="/fx" aria-label="Cycle Audio FX">
+				<span class="fx-tag">DECAY FX</span>
+				<span class="fx-mode" id="fx-mode">{{if .FX}}{{.FX}}{{else}}CLEAN{{end}}</span>
+			</a>
+
 			<nav class="dpad" aria-label="Radio Controls" style="margin-top: 12px;">
 				<a class="btn vol-up" href="/vol_up" data-action="/vol_up" aria-label="Volume Up">
 					<span class="glyph">&#9650;</span>
@@ -696,6 +768,8 @@ const tpl = `<!DOCTYPE html>
 		const volFill = document.getElementById('vol-fill');
 		const volVal = document.getElementById('vol-val');
 		const presets = document.getElementById('presets');
+		const fxBtn = document.getElementById('fx-btn');
+		const fxMode = document.getElementById('fx-mode');
 		const powerBtn = document.getElementById('power-btn');
 		const powerLabel = document.getElementById('power-label');
 
@@ -736,6 +810,11 @@ const tpl = `<!DOCTYPE html>
 				volVal.textContent = v + '%';
 			} else {
 				volMeter.style.display = 'none';
+			}
+
+			if (st.fx) {
+				fxMode.textContent = st.fx;
+				fxBtn.classList.toggle('engaged', st.fx !== 'CLEAN');
 			}
 
 			if (Array.isArray(st.stations)) {

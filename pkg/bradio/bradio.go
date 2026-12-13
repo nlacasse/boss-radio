@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,18 @@ var (
 	dialTurnRight dialTurn = 1
 )
 
+type fxMode struct {
+	name   string
+	filter string
+}
+
+var fxModes = []fxMode{
+	{name: "CLEAN", filter: ""},
+	{name: "SHORTWAVE", filter: "lavfi=[highpass=f=300,lowpass=f=3000,acrusher=bits=10:mode=log:aa=1]"},
+	{name: "TAPE DECAY", filter: "lavfi=[vibrato=f=1.8:d=0.25,lowpass=f=4500]"},
+	{name: "DUB FEEDBACK", filter: "lavfi=[aecho=0.8:0.65:320|640:0.45|0.3]"},
+}
+
 type BossRadio struct {
 	// immutable
 	btn    *button.Button
@@ -47,6 +60,7 @@ type BossRadio struct {
 	cmd       *exec.Cmd
 	stns      []station.Station
 	stnIdx    int
+	fxIdx     int
 	curStatus station.Status
 }
 
@@ -92,6 +106,21 @@ func (br *BossRadio) selectStation(idx int) error {
 	return nil
 }
 
+func (br *BossRadio) cycleFX() error {
+	br.fxIdx = (br.fxIdx + 1) % len(fxModes)
+	fx := fxModes[br.fxIdx]
+	if br.state == stateOn {
+		if err := br.play(); err != nil {
+			return err
+		}
+	}
+	br.scrn.ClearText()
+	br.scrn.SetTextLine(2, "FX: "+fx.name)
+	br.scrn.Draw()
+	br.scrn.Freeze(350 * time.Millisecond)
+	return nil
+}
+
 func (br *BossRadio) webStatus() web.Status {
 	names := make([]string, len(br.stns))
 	for i, s := range br.stns {
@@ -106,6 +135,7 @@ func (br *BossRadio) webStatus() web.Status {
 		StationIdx: br.stnIdx,
 		Volume:     vol,
 		Stations:   names,
+		FX:         fxModes[br.fxIdx].name,
 	}
 	if br.state == stateOn {
 		st.Name = br.stns[br.stnIdx].Name()
@@ -156,6 +186,7 @@ func (br *BossRadio) Run() error {
 	eventCh := make(chan events.Event)
 	webEventCh := make(chan events.Event)
 	webSelectCh := make(chan int)
+	webFXCh := make(chan struct{})
 	webStatusCh := make(chan web.Status)
 	if err := br.btn.Listen(eventCh); err != nil {
 		return fmt.Errorf("Button.Listen failed: %w", err)
@@ -164,7 +195,7 @@ func (br *BossRadio) Run() error {
 		return fmt.Errorf("Remote.Listen failed: %w", err)
 	}
 	br.web.Update(br.webStatus())
-	if err := br.web.ListenAndUpdate(webEventCh, webSelectCh, webStatusCh); err != nil {
+	if err := br.web.ListenAndUpdate(webEventCh, webSelectCh, webFXCh, webStatusCh); err != nil {
 		return fmt.Errorf("Web.Listen failed: %w", err)
 	}
 	defer br.stop()
@@ -198,6 +229,13 @@ func (br *BossRadio) Run() error {
 		case idx := <-webSelectCh:
 			log.Printf("got web station select %d", idx)
 			if err := br.selectStation(idx); err != nil {
+				return err
+			}
+			webStatusCh <- br.webStatus()
+
+		case <-webFXCh:
+			log.Printf("got web FX cycle")
+			if err := br.cycleFX(); err != nil {
 				return err
 			}
 			webStatusCh <- br.webStatus()
@@ -365,7 +403,12 @@ func (br *BossRadio) play() error {
 	}()
 	wg.Wait()
 
-	br.cmd = stn.StreamCmd()
+	cmd := stn.StreamCmd()
+	if af := fxModes[br.fxIdx].filter; af != "" && filepath.Base(cmd.Path) == "mpv" {
+		args := append([]string{"--af=" + af}, cmd.Args[1:]...)
+		cmd = exec.Command(cmd.Path, args...)
+	}
+	br.cmd = cmd
 	if err := br.cmd.Start(); err != nil {
 		return err
 	}
