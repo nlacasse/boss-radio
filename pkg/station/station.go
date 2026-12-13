@@ -13,6 +13,7 @@ var AllStations = []Station{
 	NewNts1(),
 	NewNts2(),
 	NewAporee(),
+	NewVoid(),
 	NewBluetooth(),
 }
 
