@@ -786,7 +786,7 @@ const tpl = `<!DOCTYPE html>
 					render(await res.json());
 				}
 			} catch (e) {}
-		}, 5000);
+		}, 2000);
 	})();
 	</script>
 </body>

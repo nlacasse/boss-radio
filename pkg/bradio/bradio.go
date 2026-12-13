@@ -171,6 +171,10 @@ func (br *BossRadio) Run() error {
 	statusUpdateTicker := time.NewTicker(30 * time.Second)
 	defer statusUpdateTicker.Stop()
 
+	// Poll local Bluetooth AVRCP metadata more frequently when in Bluetooth mode.
+	btStatusTicker := time.NewTicker(2 * time.Second)
+	defer btStatusTicker.Stop()
+
 	for {
 		select {
 		case ev := <-eventCh:
@@ -193,6 +197,19 @@ func (br *BossRadio) Run() error {
 				return err
 			}
 			webStatusCh <- br.webStatus()
+
+		case <-btStatusTicker.C:
+			if br.state == stateOn {
+				if _, ok := br.stns[br.stnIdx].(*station.Bluetooth); ok {
+					prev := br.curStatus
+					br.curStatus = br.stns[br.stnIdx].Status()
+					if br.curStatus != prev {
+						br.web.Update(br.webStatus())
+						br.updateDisplay()
+					}
+				}
+			}
+			continue
 
 		case <-statusUpdateTicker.C:
 			if br.state == stateOn {

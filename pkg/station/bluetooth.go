@@ -79,7 +79,6 @@ print(json.dumps(out))
 
 	cmd := exec.Command("python3", "-c", py)
 	out, err := cmd.Output()
-	log.Printf("got bluetooth status %q %v", string(out), err)
 	if err != nil {
 		log.Printf("bluetooth status failed: %v", err)
 		return Status{}
