@@ -21,8 +21,10 @@ import (
 var kfjcLogoBytes []byte
 
 var (
-	kfjcRowRe = regexp.MustCompile(`(?is)<tr>\s*<td[^>]*class="is-muted"[^>]*>(.*?)</td>\s*<td>\s*<b>(.*?)</b>(.*?)</td>\s*<td>(.*?)</td>`)
-	kfjcTagRe = regexp.MustCompile(`<[^>]*>`)
+	kfjcRowRe      = regexp.MustCompile(`(?is)<tr>\s*<td[^>]*class="is-muted"[^>]*>(.*?)</td>\s*<td>\s*<b>(.*?)</b>(.*?)</td>\s*<td>(.*?)</td>`)
+	kfjcTagRe      = regexp.MustCompile(`<[^>]*>`)
+	kfjcArchParaRe = regexp.MustCompile(`(?is)<p>\s*<a[^>]*href="/player/#(\d+)"[^>]*>.*?<b>(.*?)</b>.*?href="(/listen/playlist\?i=\d+)"[^>]*>.*?</a>(.*?)</p>`)
+	kfjcMP3Re      = regexp.MustCompile(`(?i)href="(https://kfjc\.org/archives/(\d{6})(\d{4})h_[^"]+\.mp3)"[^>]*>([^<]+)</a>`)
 )
 
 type kfjcStatus struct {
@@ -40,12 +42,13 @@ type Kfjc struct {
 var (
 	_ Station          = (*Kfjc)(nil)
 	_ PlaylistProvider = (*Kfjc)(nil)
+	_ ArchiveProvider  = (*Kfjc)(nil)
 )
 
 func NewKfjc() *Kfjc {
 	logo, _, err := image.Decode(bytes.NewReader(kfjcLogoBytes))
 	if err != nil {
-		log.Fatalf("Could not decode KFJC logo: %w", err)
+		log.Fatalf("Could not decode KFJC logo: %v", err)
 	}
 
 	return &Kfjc{
@@ -111,8 +114,7 @@ func cleanHTMLText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func (kfjc *Kfjc) Playlist() (Playlist, error) {
-	const pageURL = "https://kfjc.org/listen/playlist"
+func fetchKfjcPlaylist(pageURL, showTitle string) (Playlist, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(pageURL)
 	if err != nil {
@@ -141,8 +143,63 @@ func (kfjc *Kfjc) Playlist() (Playlist, error) {
 	}
 
 	return Playlist{
-		Show:    kfjc.Status().Show,
+		Show:    showTitle,
 		URL:     pageURL,
 		Entries: entries,
 	}, nil
+}
+
+func (kfjc *Kfjc) Playlist() (Playlist, error) {
+	return fetchKfjcPlaylist("https://kfjc.org/listen/playlist", kfjc.Status().Show)
+}
+
+func (kfjc *Kfjc) Archives() ([]ArchiveShow, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://kfjc.org/listen/archives")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	matches := kfjcArchParaRe.FindAllSubmatch(body, -1)
+	shows := make([]ArchiveShow, 0, len(matches))
+	for _, m := range matches {
+		id := string(m[1])
+		title := cleanHTMLText(string(m[2]))
+		plPath := string(m[3])
+		mp3Matches := kfjcMP3Re.FindAllSubmatch(m[4], -1)
+		if len(mp3Matches) == 0 {
+			continue
+		}
+		urls := make([]string, 0, len(mp3Matches))
+		for _, mm := range mp3Matches {
+			urls = append(urls, string(mm[1]))
+		}
+		dateStr := ""
+		if t, err := time.Parse("060102", string(mp3Matches[0][2])); err == nil {
+			dateStr = fmt.Sprintf("%s · %s", t.Format("Mon Jan 2"), strings.TrimSpace(string(mp3Matches[0][4])))
+		}
+		shows = append(shows, ArchiveShow{
+			ID:          id,
+			Title:       title,
+			Date:        dateStr,
+			StreamURLs:  urls,
+			PlaylistURL: "https://kfjc.org" + plPath,
+		})
+		if len(shows) >= 40 {
+			break
+		}
+	}
+	return shows, nil
+}
+
+func (kfjc *Kfjc) ArchivePlaylist(show ArchiveShow) (Playlist, error) {
+	if show.PlaylistURL == "" {
+		return Playlist{Show: show.Title}, nil
+	}
+	return fetchKfjcPlaylist(show.PlaylistURL, show.Title)
 }

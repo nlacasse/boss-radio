@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"image"
 	_ "image/gif"
 	"io"
@@ -20,10 +21,14 @@ import (
 var wfmuLogoBytes []byte
 
 var (
-	wfmuRowRe    = regexp.MustCompile(`(?is)<tr\s+id="drop_\d+"[^>]*>(.*?)</tr>`)
-	wfmuArtistRe = regexp.MustCompile(`(?is)<td[^>]*class="[^"]*col_artist[^"]*"[^>]*>(.*?)</td>`)
-	wfmuTitleRe  = regexp.MustCompile(`(?is)<td[^>]*class="[^"]*col_song_title[^"]*"[^>]*>.*?<font[^>]*>(.*?)</font>`)
-	wfmuAlbumRe  = regexp.MustCompile(`(?is)<td[^>]*class="[^"]*col_album_title[^"]*"[^>]*>(.*?)</td>`)
+	wfmuRowRe        = regexp.MustCompile(`(?is)<tr\s+id="drop_\d+"[^>]*>(.*?)</tr>`)
+	wfmuArtistRe     = regexp.MustCompile(`(?is)<td[^>]*class="[^"]*col_artist[^"]*"[^>]*>(.*?)</td>`)
+	wfmuTitleRe      = regexp.MustCompile(`(?is)<td[^>]*class="[^"]*col_song_title[^"]*"[^>]*>.*?<font[^>]*>(.*?)</font>`)
+	wfmuAlbumRe      = regexp.MustCompile(`(?is)<td[^>]*class="[^"]*col_album_title[^"]*"[^>]*>(.*?)</td>`)
+	wfmuProgramRe    = regexp.MustCompile(`(?is)<td[^>]*class="program"[^>]*>(.*?)</td>`)
+	wfmuShowTitleRe  = regexp.MustCompile(`(?is)class="show-title-link"[^>]*>(.*?)</a>`)
+	wfmuDJRe         = regexp.MustCompile(`(?is)<span[^>]*class="djs"[^>]*>(.*?)</span>`)
+	wfmuArchLinkRe   = regexp.MustCompile(`(?is)<span[^>]*class="archive-link"[^>]*>\s*([^<:]+):.*?href="(/playlists/shows/(\d+))"[^>]*>.*?href="(/listen\.m3u\?[^"]+)"`)
 )
 
 type wfmuPlaylistRef struct {
@@ -45,12 +50,13 @@ type Wfmu struct {
 var (
 	_ Station          = (*Wfmu)(nil)
 	_ PlaylistProvider = (*Wfmu)(nil)
+	_ ArchiveProvider  = (*Wfmu)(nil)
 )
 
 func NewWfmu() *Wfmu {
 	logo, _, err := image.Decode(bytes.NewReader(wfmuLogoBytes))
 	if err != nil {
-		log.Fatalf("Could not decode WFMU logo: %w", err)
+		log.Fatalf("Could not decode WFMU logo: %v", err)
 	}
 
 	return &Wfmu{
@@ -105,18 +111,8 @@ func (wfmu *Wfmu) Status() Status {
 	return s
 }
 
-func (wfmu *Wfmu) Playlist() (Playlist, error) {
+func fetchWfmuPlaylist(pageURL, showTitle string) (Playlist, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
-	live, err := fetchWfmuLive(client)
-	if err != nil {
-		return Playlist{}, err
-	}
-	id := strings.TrimSpace(live.Playlist.ID)
-	if id == "" {
-		return Playlist{Show: strings.TrimSpace(live.Show)}, nil
-	}
-
-	pageURL := fmt.Sprintf("https://wfmu.org/playlists/shows/%s", id)
 	resp, err := client.Get(pageURL)
 	if err != nil {
 		return Playlist{}, err
@@ -148,8 +144,91 @@ func (wfmu *Wfmu) Playlist() (Playlist, error) {
 	}
 
 	return Playlist{
-		Show:    strings.TrimSpace(live.Show),
+		Show:    showTitle,
 		URL:     pageURL,
 		Entries: entries,
 	}, nil
+}
+
+func (wfmu *Wfmu) Playlist() (Playlist, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	live, err := fetchWfmuLive(client)
+	if err != nil {
+		return Playlist{}, err
+	}
+	id := strings.TrimSpace(live.Playlist.ID)
+	if id == "" {
+		return Playlist{Show: strings.TrimSpace(live.Show)}, nil
+	}
+	return fetchWfmuPlaylist(fmt.Sprintf("https://wfmu.org/playlists/shows/%s", id), strings.TrimSpace(live.Show))
+}
+
+func (wfmu *Wfmu) Archives() ([]ArchiveShow, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://wfmu.org/recentarchives.php")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	cells := wfmuProgramRe.FindAllSubmatch(body, -1)
+	shows := make([]ArchiveShow, 0, len(cells))
+	seen := make(map[string]bool)
+	for _, cell := range cells {
+		c := cell[1]
+		am := wfmuArchLinkRe.FindSubmatch(c)
+		if len(am) < 5 {
+			continue
+		}
+		id := string(am[3])
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+
+		title := ""
+		if tm := wfmuShowTitleRe.FindSubmatch(c); len(tm) > 1 {
+			title = cleanHTMLText(string(tm[1]))
+		}
+		if dm := wfmuDJRe.FindSubmatch(c); len(dm) > 1 {
+			dj := cleanHTMLText(string(dm[1]))
+			if dj != "" {
+				if title != "" {
+					title = title + " " + dj
+				} else {
+					title = dj
+				}
+			}
+		}
+		if title == "" {
+			title = "WFMU Show #" + id
+		}
+
+		dateStr := cleanHTMLText(string(am[1]))
+		plURL := "https://wfmu.org" + string(am[2])
+		m3uURL := "https://wfmu.org" + html.UnescapeString(string(am[4]))
+
+		shows = append(shows, ArchiveShow{
+			ID:          id,
+			Title:       title,
+			Date:        dateStr,
+			StreamURLs:  []string{m3uURL},
+			PlaylistURL: plURL,
+		})
+		if len(shows) >= 40 {
+			break
+		}
+	}
+	return shows, nil
+}
+
+func (wfmu *Wfmu) ArchivePlaylist(show ArchiveShow) (Playlist, error) {
+	if show.PlaylistURL == "" {
+		return Playlist{Show: show.Title}, nil
+	}
+	return fetchWfmuPlaylist(show.PlaylistURL, show.Title)
 }

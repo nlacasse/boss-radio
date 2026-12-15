@@ -29,6 +29,9 @@ var (
 	wmbrTagRe      = regexp.MustCompile(`<[^>]*>`)
 	wmbrTimeRe     = regexp.MustCompile(`(?i)^\d{1,2}:\d{2}\s*(?:am|pm|a|p)?\s*[-:]?\s*`)
 	wmbrTBEntryRe  = regexp.MustCompile(`(?is)<div[^>]*class="[^"]*col-xs-9[^"]*col-Time[^"]*"[^>]*fulltime="[^"]*"[^>]*>(.*?)</div>.*?<div[^>]*class="[^"]*col-xs-9[^"]*col-Artist[^"]*"[^>]*>(.*?)</div>.*?<div[^>]*class="[^"]*col-xs-9[^"]*col-Song[^"]*"[^>]*>(.*?)</div>.*?<div[^>]*class="[^"]*col-xs-9[^"]*col-Album[^"]*"[^>]*>(.*?)</div>`)
+	wmbrArchRowRe  = regexp.MustCompile(`(?is)<tr[^>]*>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*</tr>`)
+	wmbrM3URe      = regexp.MustCompile(`(?i)href="(https?://wmbr\.org/m3u/[^"]+\.m3u)"`)
+	wmbrArchPLRe   = regexp.MustCompile(`(?i)href="(https?://track-blaster\.com/wmbr/playlist\.php\?id=\d+)"`)
 )
 
 type wmbrInfo struct {
@@ -53,12 +56,13 @@ type Wmbr struct {
 var (
 	_ Station          = (*Wmbr)(nil)
 	_ PlaylistProvider = (*Wmbr)(nil)
+	_ ArchiveProvider  = (*Wmbr)(nil)
 )
 
 func NewWmbr() *Wmbr {
 	logo, _, err := image.Decode(bytes.NewReader(wmbrLogoBytes))
 	if err != nil {
-		log.Fatalf("Could not decode WMBR logo: %w", err)
+		log.Fatalf("Could not decode WMBR logo: %v", err)
 	}
 
 	return &Wmbr{
@@ -167,8 +171,7 @@ func (wmbr *Wmbr) Status() Status {
 	return s
 }
 
-func (wmbr *Wmbr) Playlist() (Playlist, error) {
-	const pageURL = "https://track-blaster.com/wmbr/playlist.php?date=latest"
+func fetchWmbrPlaylist(pageURL, showTitle string) (Playlist, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(pageURL)
 	if err != nil {
@@ -197,8 +200,58 @@ func (wmbr *Wmbr) Playlist() (Playlist, error) {
 	}
 
 	return Playlist{
-		Show:    wmbr.Status().Show,
+		Show:    showTitle,
 		URL:     pageURL,
 		Entries: entries,
 	}, nil
+}
+
+func (wmbr *Wmbr) Playlist() (Playlist, error) {
+	return fetchWmbrPlaylist("https://track-blaster.com/wmbr/playlist.php?date=latest", wmbr.Status().Show)
+}
+
+func (wmbr *Wmbr) Archives() ([]ArchiveShow, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get("https://wmbr.org/cgi-bin/arch")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	rows := wmbrArchRowRe.FindAllSubmatch(body, -1)
+	shows := make([]ArchiveShow, 0, len(rows))
+	for i, row := range rows {
+		m3u := wmbrM3URe.FindSubmatch(row[3])
+		if len(m3u) < 2 {
+			continue
+		}
+		title := cleanHTMLText(string(row[1]))
+		dateStr := cleanHTMLText(string(row[2]))
+		plURL := ""
+		if pm := wmbrArchPLRe.FindSubmatch(row[3]); len(pm) > 1 {
+			plURL = strings.Replace(string(pm[1]), "http://", "https://", 1)
+		}
+		shows = append(shows, ArchiveShow{
+			ID:          fmt.Sprintf("wmbr-%d", i),
+			Title:       title,
+			Date:        dateStr,
+			StreamURLs:  []string{string(m3u[1])},
+			PlaylistURL: plURL,
+		})
+		if len(shows) >= 40 {
+			break
+		}
+	}
+	return shows, nil
+}
+
+func (wmbr *Wmbr) ArchivePlaylist(show ArchiveShow) (Playlist, error) {
+	if show.PlaylistURL == "" {
+		return Playlist{Show: show.Title}, nil
+	}
+	return fetchWmbrPlaylist(show.PlaylistURL, show.Title)
 }

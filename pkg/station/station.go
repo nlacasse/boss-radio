@@ -50,3 +50,16 @@ type Playlist struct {
 type PlaylistProvider interface {
 	Playlist() (Playlist, error)
 }
+
+type ArchiveShow struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Date        string   `json:"date,omitempty"`
+	StreamURLs  []string `json:"stream_urls"`
+	PlaylistURL string   `json:"playlist_url,omitempty"`
+}
+
+type ArchiveProvider interface {
+	Archives() ([]ArchiveShow, error)
+	ArchivePlaylist(show ArchiveShow) (Playlist, error)
+}

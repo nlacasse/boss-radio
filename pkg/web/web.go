@@ -22,14 +22,36 @@ var evMap = map[string]events.Event{
 }
 
 type Status struct {
-	Power       bool           `json:"power"`
-	Name        string         `json:"name"`
-	StationIdx  int            `json:"station_idx"`
-	Status      station.Status `json:"status"`
-	Volume      int            `json:"volume"`
-	Stations    []string       `json:"stations"`
-	FX          string         `json:"fx"`
-	HasPlaylist bool           `json:"has_playlist"`
+	Power         bool           `json:"power"`
+	Name          string         `json:"name"`
+	StationIdx    int            `json:"station_idx"`
+	Status        station.Status `json:"status"`
+	Volume        int            `json:"volume"`
+	Stations      []string       `json:"stations"`
+	FX            string         `json:"fx"`
+	HasPlaylist   bool           `json:"has_playlist"`
+	HasArchive    bool           `json:"has_archive"`
+	ArchiveTitle  string         `json:"archive_title,omitempty"`
+	ArchivePaused bool           `json:"archive_paused,omitempty"`
+	ArchivePos    int            `json:"archive_pos,omitempty"`
+	ArchiveDur    int            `json:"archive_dur,omitempty"`
+}
+
+type ArchiveControl struct {
+	Cmd     string `json:"cmd"`
+	Seconds int    `json:"seconds,omitempty"`
+}
+
+type Hooks struct {
+	EventCh       chan<- events.Event
+	SelectCh      chan<- int
+	FXCh          chan<- struct{}
+	ArchivePlayCh chan<- station.ArchiveShow
+	ArchiveLiveCh chan<- struct{}
+	ArchiveCtrlCh chan<- ArchiveControl
+	StatusCh      <-chan Status
+	PlaylistFn    func() (station.Playlist, error)
+	ArchivesFn    func() ([]station.ArchiveShow, error)
 }
 
 type Web struct {
@@ -64,13 +86,7 @@ func writeJSON(res http.ResponseWriter, st Status) {
 	}
 }
 
-func (w *Web) ListenAndUpdate(
-	eventCh chan<- events.Event,
-	selectCh chan<- int,
-	fxCh chan<- struct{},
-	playlistFn func() (station.Playlist, error),
-	statusCh <-chan Status,
-) error {
+func (w *Web) ListenAndUpdate(h Hooks) error {
 	t, err := template.New("FreqM0d").Parse(tpl)
 	if err != nil {
 		return err
@@ -96,7 +112,7 @@ func (w *Web) ListenAndUpdate(
 	http.HandleFunc("/api/playlist", func(res http.ResponseWriter, _ *http.Request) {
 		res.Header().Set("Content-Type", "application/json")
 		res.Header().Set("Cache-Control", "no-store")
-		pl, err := playlistFn()
+		pl, err := h.PlaylistFn()
 		if err != nil {
 			res.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(res).Encode(map[string]string{"error": err.Error()})
@@ -105,6 +121,74 @@ func (w *Web) ListenAndUpdate(
 		if err := json.NewEncoder(res).Encode(pl); err != nil {
 			log.Printf("Playlist JSON encode failed: %v", err)
 		}
+	})
+
+	http.HandleFunc("/api/archives", func(res http.ResponseWriter, _ *http.Request) {
+		res.Header().Set("Content-Type", "application/json")
+		res.Header().Set("Cache-Control", "no-store")
+		shows, err := h.ArchivesFn()
+		if err != nil {
+			res.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(res).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		if err := json.NewEncoder(res).Encode(shows); err != nil {
+			log.Printf("Archives JSON encode failed: %v", err)
+		}
+	})
+
+	http.HandleFunc("/api/archive/play", func(res http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			http.Error(res, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var show station.ArchiveShow
+		if err := json.NewDecoder(req.Body).Decode(&show); err != nil {
+			http.Error(res, "invalid archive payload", http.StatusBadRequest)
+			return
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		log.Printf("serving /api/archive/play %q", show.Title)
+		h.ArchivePlayCh <- show
+		st := <-h.StatusCh
+		w.stMu.Lock()
+		w.status = st
+		w.stMu.Unlock()
+		writeJSON(res, st)
+	})
+
+	http.HandleFunc("/api/archive/live", func(res http.ResponseWriter, req *http.Request) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		log.Printf("serving /api/archive/live")
+		h.ArchiveLiveCh <- struct{}{}
+		st := <-h.StatusCh
+		w.stMu.Lock()
+		w.status = st
+		w.stMu.Unlock()
+		writeJSON(res, st)
+	})
+
+	http.HandleFunc("/api/archive/ctrl", func(res http.ResponseWriter, req *http.Request) {
+		var ctrl ArchiveControl
+		if req.Method == http.MethodPost {
+			if err := json.NewDecoder(req.Body).Decode(&ctrl); err != nil {
+				http.Error(res, "invalid ctrl payload", http.StatusBadRequest)
+				return
+			}
+		} else {
+			ctrl.Cmd = req.URL.Query().Get("cmd")
+			ctrl.Seconds, _ = strconv.Atoi(req.URL.Query().Get("s"))
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		h.ArchiveCtrlCh <- ctrl
+		st := <-h.StatusCh
+		w.stMu.Lock()
+		w.status = st
+		w.stMu.Unlock()
+		writeJSON(res, st)
 	})
 
 	http.HandleFunc("/station", func(res http.ResponseWriter, req *http.Request) {
@@ -116,8 +200,8 @@ func (w *Web) ListenAndUpdate(
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		log.Printf("serving /station?i=%d", idx)
-		selectCh <- idx
-		st := <-statusCh
+		h.SelectCh <- idx
+		st := <-h.StatusCh
 		w.stMu.Lock()
 		w.status = st
 		w.stMu.Unlock()
@@ -132,8 +216,8 @@ func (w *Web) ListenAndUpdate(
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		log.Printf("serving /fx")
-		fxCh <- struct{}{}
-		st := <-statusCh
+		h.FXCh <- struct{}{}
+		st := <-h.StatusCh
 		w.stMu.Lock()
 		w.status = st
 		w.stMu.Unlock()
@@ -151,9 +235,9 @@ func (w *Web) ListenAndUpdate(
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			log.Printf("serving /%s", sstr)
-			eventCh <- sev
+			h.EventCh <- sev
 			// Wait for return event.
-			st := <-statusCh
+			st := <-h.StatusCh
 			w.stMu.Lock()
 			w.status = st
 			w.stMu.Unlock()
@@ -476,11 +560,11 @@ const tpl = `<!DOCTYPE html>
 			background: rgba(255, 36, 56, 0.35);
 		}
 
-		/* Utility row: FX toggle + Playlist button */
+		/* Utility row: FX toggle + Playlist + Archive */
 		.util-row {
 			display: grid;
-			grid-template-columns: 1.35fr 1fr;
-			gap: 8px;
+			grid-template-columns: 1.25fr 1fr 1fr;
+			gap: 6px;
 			margin-top: 10px;
 		}
 
@@ -708,6 +792,130 @@ const tpl = `<!DOCTYPE html>
 			text-transform: uppercase;
 		}
 
+		/* Archive transport bar */
+		.arch-bar {
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			padding: 10px;
+			background: rgba(14, 7, 8, 0.72);
+			border: 1px solid rgba(255, 36, 56, 0.42);
+			border-radius: 6px;
+			box-shadow: inset 0 0 14px rgba(255, 36, 56, 0.12);
+		}
+
+		.arch-bar-top {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 8px;
+			font-size: 0.7rem;
+			letter-spacing: 0.14em;
+			text-transform: uppercase;
+		}
+
+		.arch-time {
+			color: var(--ash);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.live-pill {
+			display: inline-flex;
+			align-items: center;
+			gap: 5px;
+			padding: 3px 8px;
+			font-family: inherit;
+			font-size: 0.66rem;
+			font-weight: 800;
+			letter-spacing: 0.16em;
+			text-transform: uppercase;
+			color: #fff;
+			background: rgba(255, 36, 56, 0.28);
+			border: 1px solid var(--sig);
+			border-radius: 3px;
+			cursor: pointer;
+		}
+
+		.live-pill:active {
+			background: var(--sig);
+		}
+
+		.transport-row {
+			display: grid;
+			grid-template-columns: repeat(5, 1fr);
+			gap: 6px;
+		}
+
+		.t-btn {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			min-height: 38px;
+			font-family: inherit;
+			font-size: 0.72rem;
+			font-weight: 700;
+			letter-spacing: 0.06em;
+			color: var(--ash);
+			background: linear-gradient(180deg, var(--btn-top) 0%, var(--btn-bot) 100%);
+			border: 1px solid rgba(190, 70, 58, 0.42);
+			clip-path: polygon(
+				4px 0%, 100% 0%, 100% calc(100% - 4px),
+				calc(100% - 4px) 100%, 0% 100%, 0% 4px
+			);
+			cursor: pointer;
+			user-select: none;
+			-webkit-user-select: none;
+		}
+
+		.t-btn.play-toggle {
+			color: var(--sig);
+			font-size: 0.95rem;
+			border-color: rgba(255, 36, 56, 0.62);
+		}
+
+		.t-btn:active {
+			transform: translateY(1px);
+			border-color: var(--sig);
+			color: #fff;
+			background: rgba(255, 36, 56, 0.3);
+		}
+
+		.arch-item {
+			width: 100%;
+			text-align: left;
+			font-family: inherit;
+			cursor: pointer;
+			border: none;
+			border-left: 2px solid rgba(190, 70, 58, 0.45);
+			border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+			padding: 10px;
+			background: rgba(14, 10, 11, 0.72);
+			color: var(--ash);
+			transition: background 80ms ease, border-color 80ms ease;
+		}
+
+		.arch-item:hover,
+		.arch-item:active {
+			background: rgba(255, 36, 56, 0.16);
+			border-left-color: var(--sig);
+		}
+
+		.arch-badges {
+			display: flex;
+			gap: 6px;
+			margin-top: 4px;
+			font-size: 0.62rem;
+			letter-spacing: 0.12em;
+			color: var(--ash-dim);
+			text-transform: uppercase;
+		}
+
+		.arch-badge {
+			padding: 1px 5px;
+			border: 1px solid rgba(190, 70, 58, 0.35);
+			border-radius: 2px;
+		}
+
 		/* Hardware button base */
 		.btn {
 			position: relative;
@@ -932,6 +1140,20 @@ const tpl = `<!DOCTYPE html>
 			{{end}}
 		</section>
 
+		<div id="arch-bar" class="arch-bar{{if not .ArchiveTitle}} hidden{{end}}">
+			<div class="arch-bar-top">
+				<span class="arch-time" id="arch-time">00:00</span>
+				<button type="button" class="live-pill" id="live-btn">&#9679; LIVE</button>
+			</div>
+			<div class="transport-row">
+				<button type="button" class="t-btn" data-arch-seek="-300">&minus;5m</button>
+				<button type="button" class="t-btn" data-arch-seek="-60">&minus;1m</button>
+				<button type="button" class="t-btn play-toggle" id="arch-pause" aria-label="Pause or Resume">{{if .ArchivePaused}}&#9654;{{else}}&#10074;&#10074;{{end}}</button>
+				<button type="button" class="t-btn" data-arch-seek="60">+1m</button>
+				<button type="button" class="t-btn" data-arch-seek="300">+5m</button>
+			</div>
+		</div>
+
 		<div id="on-controls"{{if not .Power}} class="hidden"{{end}}>
 			<div class="vol-meter" id="vol-meter"{{if lt .Volume 0}} style="display:none"{{end}}>
 				<span>GAIN</span>
@@ -952,7 +1174,11 @@ const tpl = `<!DOCTYPE html>
 				</a>
 				<button id="playlist-btn" type="button" class="fx-btn pl-btn"{{if not .HasPlaylist}} disabled aria-disabled="true"{{end}} aria-label="Show Playlist">
 					<span>&#9776;</span>
-					<span>PLAYLIST</span>
+					<span>LIST</span>
+				</button>
+				<button id="archive-btn" type="button" class="fx-btn pl-btn{{if .ArchiveTitle}} engaged{{end}}"{{if not .HasArchive}} disabled aria-disabled="true"{{end}} aria-label="Show Archives">
+					<span>&#10710;</span>
+					<span>ARCH</span>
 				</button>
 			</div>
 
@@ -1005,6 +1231,22 @@ const tpl = `<!DOCTYPE html>
 		</div>
 	</div>
 
+	<div id="arch-overlay" class="pl-overlay hidden" role="dialog" aria-modal="true" aria-label="Show Archives">
+		<div class="pl-panel">
+			<div class="pl-head">
+				<div>
+					<div class="pl-title" id="arch-title">ARCHIVES</div>
+					<div class="pl-show">SELECT A RECORDED SHOW</div>
+				</div>
+				<div class="pl-actions">
+					<button type="button" class="pl-icon-btn" id="arch-refresh" title="Refresh Archives" aria-label="Refresh">&#8635;</button>
+					<button type="button" class="pl-icon-btn" id="arch-close" title="Close" aria-label="Close">&times;</button>
+				</div>
+			</div>
+			<div class="pl-list" id="arch-list"></div>
+		</div>
+	</div>
+
 	<script>
 	(function() {
 		const remote = document.getElementById('remote');
@@ -1026,6 +1268,16 @@ const tpl = `<!DOCTYPE html>
 		const plExt = document.getElementById('pl-ext');
 		const plRefresh = document.getElementById('pl-refresh');
 		const plClose = document.getElementById('pl-close');
+		const archiveBtn = document.getElementById('archive-btn');
+		const archOverlay = document.getElementById('arch-overlay');
+		const archTitle = document.getElementById('arch-title');
+		const archList = document.getElementById('arch-list');
+		const archRefresh = document.getElementById('arch-refresh');
+		const archClose = document.getElementById('arch-close');
+		const archBar = document.getElementById('arch-bar');
+		const archTime = document.getElementById('arch-time');
+		const archPause = document.getElementById('arch-pause');
+		const liveBtn = document.getElementById('live-btn');
 		const powerBtn = document.getElementById('power-btn');
 		const powerLabel = document.getElementById('power-label');
 
@@ -1064,12 +1316,30 @@ const tpl = `<!DOCTYPE html>
 			return node;
 		}
 
+		function fmtSec(sec) {
+			sec = Math.max(0, Math.floor(sec || 0));
+			const h = Math.floor(sec / 3600);
+			const m = Math.floor((sec % 3600) / 60);
+			const s = sec % 60;
+			const pad = function(n) { return n < 10 ? '0' + n : '' + n; };
+			return h > 0 ? h + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
+		}
+
 		function render(st) {
-			led.classList.toggle('on', !!st.power);
-			ledText.textContent = st.power ? 'SIGNAL' : 'DEAD';
+			const isArch = !!st.power && !!st.archive_title;
+			led.classList.toggle('on', !!st.power && !st.archive_paused);
+			ledText.textContent = !st.power ? 'DEAD' : (isArch ? (st.archive_paused ? 'PAUSED' : 'TAPE') : 'SIGNAL');
 			onControls.classList.toggle('hidden', !st.power);
+			archBar.classList.toggle('hidden', !isArch);
 			powerBtn.classList.toggle('ignition', !st.power);
 			powerLabel.textContent = st.power ? 'KILL SIGNAL' : 'ENGAGE';
+
+			if (isArch) {
+				archPause.textContent = st.archive_paused ? '\u25B6' : '\u275A\u275A';
+				archTime.textContent = st.archive_dur > 0
+					? fmtSec(st.archive_pos) + ' / ' + fmtSec(st.archive_dur)
+					: fmtSec(st.archive_pos);
+			}
 
 			screen.textContent = '';
 			if (st.power) {
@@ -1111,6 +1381,14 @@ const tpl = `<!DOCTYPE html>
 			playlistBtn.setAttribute('aria-disabled', hasPl ? 'false' : 'true');
 			if (!hasPl) {
 				plOverlay.classList.add('hidden');
+			}
+
+			const hasArch = !!st.has_archive && !!st.power;
+			archiveBtn.disabled = !hasArch;
+			archiveBtn.setAttribute('aria-disabled', hasArch ? 'false' : 'true');
+			archiveBtn.classList.toggle('engaged', isArch);
+			if (!hasArch) {
+				archOverlay.classList.add('hidden');
 			}
 
 			if (Array.isArray(st.stations)) {
@@ -1205,6 +1483,98 @@ const tpl = `<!DOCTYPE html>
 		});
 		plOverlay.addEventListener('click', function(ev) {
 			if (ev.target === plOverlay) plOverlay.classList.add('hidden');
+		});
+
+		async function postJSON(url, body) {
+			inFlight++;
+			remote.classList.add('busy');
+			try {
+				const res = await fetch(url, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+					body: body ? JSON.stringify(body) : '{}',
+					cache: 'no-store'
+				});
+				if (res.ok) {
+					render(await res.json());
+				}
+			} catch (e) {
+				console.error(e);
+			} finally {
+				inFlight--;
+				if (inFlight <= 0) {
+					inFlight = 0;
+					remote.classList.remove('busy');
+				}
+			}
+		}
+
+		async function loadArchives() {
+			archTitle.textContent = 'ARCHIVES // ' + (lastStation || '');
+			archList.textContent = '';
+			archList.appendChild(el('div', 'pl-empty', '// SCANNING TAPES... //'));
+			try {
+				const res = await fetch('/api/archives', { cache: 'no-store' });
+				const shows = await res.json();
+				archList.textContent = '';
+				if (!res.ok || !Array.isArray(shows)) {
+					archList.appendChild(el('div', 'pl-empty', '// UNAVAILABLE //'));
+					return;
+				}
+				if (shows.length === 0) {
+					archList.appendChild(el('div', 'pl-empty', '// NO ARCHIVES FOUND //'));
+					return;
+				}
+				shows.forEach(function(show) {
+					const btn = el('button', 'arch-item');
+					btn.type = 'button';
+					const top = el('div', 'pl-row-top');
+					top.appendChild(el('div', 'pl-artist', show.title || 'Untitled'));
+					if (show.date) top.appendChild(el('div', 'pl-time', show.date));
+					btn.appendChild(top);
+					const badges = el('div', 'arch-badges');
+					if (show.stream_urls && show.stream_urls.length > 1) {
+						badges.appendChild(el('span', 'arch-badge', show.stream_urls.length + 'H'));
+					}
+					if (show.playlist_url) {
+						badges.appendChild(el('span', 'arch-badge', 'PLAYLIST'));
+					}
+					if (badges.childNodes.length > 0) btn.appendChild(badges);
+					btn.addEventListener('click', function() {
+						archOverlay.classList.add('hidden');
+						postJSON('/api/archive/play', show);
+					});
+					archList.appendChild(btn);
+				});
+			} catch (e) {
+				archList.textContent = '';
+				archList.appendChild(el('div', 'pl-empty', '// SIGNAL LOST //'));
+			}
+		}
+
+		archiveBtn.addEventListener('click', function() {
+			if (archiveBtn.disabled) return;
+			archOverlay.classList.remove('hidden');
+			loadArchives();
+		});
+		archRefresh.addEventListener('click', loadArchives);
+		archClose.addEventListener('click', function() {
+			archOverlay.classList.add('hidden');
+		});
+		archOverlay.addEventListener('click', function(ev) {
+			if (ev.target === archOverlay) archOverlay.classList.add('hidden');
+		});
+
+		liveBtn.addEventListener('click', function() {
+			postJSON('/api/archive/live');
+		});
+		archPause.addEventListener('click', function() {
+			postJSON('/api/archive/ctrl', { cmd: 'pause' });
+		});
+		archBar.addEventListener('click', function(ev) {
+			const btn = ev.target.closest('button[data-arch-seek]');
+			if (!btn) return;
+			postJSON('/api/archive/ctrl', { cmd: 'seek', seconds: parseInt(btn.dataset.archSeek, 10) });
 		});
 
 		setInterval(async function() {

@@ -1,9 +1,12 @@
 package bradio
 
 import (
+	"bufio"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -19,6 +22,8 @@ import (
 	"github.com/nlacasse/boss-radio/pkg/station"
 	"github.com/nlacasse/boss-radio/pkg/web"
 )
+
+const mpvSocketPath = "/tmp/boss-radio-mpv.sock"
 
 type state int
 
@@ -53,13 +58,14 @@ type BossRadio struct {
 	web    *web.Web
 	scrn   *screen.Screen
 
-	stnMu     sync.RWMutex
-	state     state
-	cmd       *exec.Cmd
-	stns      []station.Station
-	stnIdx    int
-	fxIdx     int
-	curStatus station.Status
+	stnMu         sync.RWMutex
+	state         state
+	cmd           *exec.Cmd
+	stns          []station.Station
+	stnIdx        int
+	fxIdx         int
+	activeArchive *station.ArchiveShow
+	curStatus     station.Status
 }
 
 func NewBossRadio(stns []station.Station) (*BossRadio, error) {
@@ -76,7 +82,43 @@ func NewBossRadio(stns []station.Station) (*BossRadio, error) {
 		state:  stateOff,
 		stns:   stns,
 	}, nil
+}
 
+func mpvIPC(cmd ...interface{}) (interface{}, error) {
+	conn, err := net.DialTimeout("unix", mpvSocketPath, time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+
+	payload, err := json.Marshal(map[string]interface{}{"command": cmd})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(append(payload, '\n')); err != nil {
+		return nil, err
+	}
+
+	scanner := bufio.NewScanner(conn)
+	for scanner.Scan() {
+		var resp struct {
+			Data  interface{} `json:"data"`
+			Error string      `json:"error"`
+			Event string      `json:"event"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+			continue
+		}
+		if resp.Event != "" {
+			continue
+		}
+		if resp.Error != "" && resp.Error != "success" {
+			return nil, fmt.Errorf("mpv ipc: %s", resp.Error)
+		}
+		return resp.Data, nil
+	}
+	return nil, fmt.Errorf("mpv ipc: no response")
 }
 
 func (br *BossRadio) turnDial(dt dialTurn) error {
@@ -85,6 +127,7 @@ func (br *BossRadio) turnDial(dt dialTurn) error {
 	if br.stnIdx < 0 {
 		br.stnIdx += len(br.stns)
 	}
+	br.activeArchive = nil
 	br.stnMu.Unlock()
 	if err := br.play(); err != nil {
 		return err
@@ -100,6 +143,7 @@ func (br *BossRadio) selectStation(idx int) error {
 	br.stnMu.Lock()
 	br.stnIdx = idx
 	br.state = stateOn
+	br.activeArchive = nil
 	br.stnMu.Unlock()
 	if err := br.play(); err != nil {
 		return err
@@ -108,13 +152,70 @@ func (br *BossRadio) selectStation(idx int) error {
 	return nil
 }
 
-func (br *BossRadio) currentStation() (station.Station, bool) {
+func (br *BossRadio) playArchive(show station.ArchiveShow) error {
+	if len(show.StreamURLs) == 0 {
+		return fmt.Errorf("archive show has no stream URLs")
+	}
+	s := show
+	br.stnMu.Lock()
+	br.state = stateOn
+	br.activeArchive = &s
+	br.stnMu.Unlock()
+
+	br.curStatus = station.Status{
+		Show:   "ARCHIVE",
+		Artist: show.Title,
+		Track:  show.Date,
+	}
+	return br.play()
+}
+
+func (br *BossRadio) returnToLive() error {
+	br.stnMu.Lock()
+	br.activeArchive = nil
+	isOn := br.state == stateOn
+	br.stnMu.Unlock()
+	if !isOn {
+		return nil
+	}
+	if err := br.play(); err != nil {
+		return err
+	}
+	br.updateStatus()
+	return nil
+}
+
+func (br *BossRadio) handleArchiveCtrl(ctrl web.ArchiveControl) {
+	br.stnMu.RLock()
+	hasArch := br.activeArchive != nil
+	br.stnMu.RUnlock()
+	if !hasArch {
+		return
+	}
+	switch ctrl.Cmd {
+	case "pause":
+		if _, err := mpvIPC("cycle", "pause"); err != nil {
+			log.Printf("mpv pause failed: %v", err)
+		}
+	case "seek":
+		if _, err := mpvIPC("seek", ctrl.Seconds, "relative"); err != nil {
+			log.Printf("mpv seek failed: %v", err)
+		}
+	}
+}
+
+func (br *BossRadio) currentStation() (station.Station, *station.ArchiveShow, bool) {
 	br.stnMu.RLock()
 	defer br.stnMu.RUnlock()
 	if br.state != stateOn || br.stnIdx < 0 || br.stnIdx >= len(br.stns) {
-		return nil, false
+		return nil, nil, false
 	}
-	return br.stns[br.stnIdx], true
+	var archCopy *station.ArchiveShow
+	if br.activeArchive != nil {
+		c := *br.activeArchive
+		archCopy = &c
+	}
+	return br.stns[br.stnIdx], archCopy, true
 }
 
 func (br *BossRadio) cycleFX() error {
@@ -133,6 +234,12 @@ func (br *BossRadio) cycleFX() error {
 }
 
 func (br *BossRadio) webStatus() web.Status {
+	br.stnMu.RLock()
+	stOn := br.state == stateOn
+	idx := br.stnIdx
+	arch := br.activeArchive
+	br.stnMu.RUnlock()
+
 	names := make([]string, len(br.stns))
 	for i, s := range br.stns {
 		names[i] = s.Name()
@@ -141,18 +248,42 @@ func (br *BossRadio) webStatus() web.Status {
 	if err != nil {
 		vol = -1
 	}
-	_, hasPlaylist := br.stns[br.stnIdx].(station.PlaylistProvider)
+
+	stn := br.stns[idx]
+	_, hasPlaylist := stn.(station.PlaylistProvider)
+	_, hasArchive := stn.(station.ArchiveProvider)
+
 	st := web.Status{
-		Power:       br.state == stateOn,
-		StationIdx:  br.stnIdx,
+		Power:       stOn,
+		StationIdx:  idx,
 		Volume:      vol,
 		Stations:    names,
 		FX:          fxModes[br.fxIdx].name,
 		HasPlaylist: hasPlaylist,
+		HasArchive:  hasArchive,
 	}
-	if br.state == stateOn {
-		st.Name = br.stns[br.stnIdx].Name()
+	if stOn {
+		st.Name = stn.Name()
 		st.Status = br.curStatus
+		if arch != nil {
+			st.ArchiveTitle = arch.Title
+			st.HasPlaylist = arch.PlaylistURL != ""
+			if p, err := mpvIPC("get_property", "pause"); err == nil {
+				if pb, ok := p.(bool); ok {
+					st.ArchivePaused = pb
+				}
+			}
+			if pos, err := mpvIPC("get_property", "time-pos"); err == nil {
+				if pf, ok := pos.(float64); ok && pf >= 0 {
+					st.ArchivePos = int(pf)
+				}
+			}
+			if dur, err := mpvIPC("get_property", "duration"); err == nil {
+				if df, ok := dur.(float64); ok && df > 0 {
+					st.ArchiveDur = int(df)
+				}
+			}
+		}
 	}
 	return st
 }
@@ -179,6 +310,7 @@ func (br *BossRadio) power() error {
 		// Turning off.
 		br.stnMu.Lock()
 		br.state = stateOff
+		br.activeArchive = nil
 		br.stnMu.Unlock()
 		br.stop()
 		return nil
@@ -187,6 +319,7 @@ func (br *BossRadio) power() error {
 	// Turning on.
 	br.stnMu.Lock()
 	br.state = stateOn
+	br.activeArchive = nil
 	br.stnMu.Unlock()
 	if err := br.play(); err != nil {
 		return err
@@ -204,18 +337,31 @@ func (br *BossRadio) Run() error {
 	webEventCh := make(chan events.Event)
 	webSelectCh := make(chan int)
 	webFXCh := make(chan struct{})
+	webArchivePlayCh := make(chan station.ArchiveShow)
+	webArchiveLiveCh := make(chan struct{})
+	webArchiveCtrlCh := make(chan web.ArchiveControl)
 	webStatusCh := make(chan web.Status)
+
 	if err := br.btn.Listen(eventCh); err != nil {
 		return fmt.Errorf("Button.Listen failed: %w", err)
 	}
 	if err := br.remote.Listen(eventCh); err != nil {
 		return fmt.Errorf("Remote.Listen failed: %w", err)
 	}
+
 	br.web.Update(br.webStatus())
+
 	playlistFn := func() (station.Playlist, error) {
-		stn, on := br.currentStation()
+		stn, arch, on := br.currentStation()
 		if !on {
 			return station.Playlist{}, fmt.Errorf("radio is off")
+		}
+		if arch != nil {
+			ap, ok := stn.(station.ArchiveProvider)
+			if !ok || arch.PlaylistURL == "" {
+				return station.Playlist{}, fmt.Errorf("no playlist for this archive")
+			}
+			return ap.ArchivePlaylist(*arch)
 		}
 		pp, ok := stn.(station.PlaylistProvider)
 		if !ok {
@@ -223,7 +369,31 @@ func (br *BossRadio) Run() error {
 		}
 		return pp.Playlist()
 	}
-	if err := br.web.ListenAndUpdate(webEventCh, webSelectCh, webFXCh, playlistFn, webStatusCh); err != nil {
+
+	archivesFn := func() ([]station.ArchiveShow, error) {
+		stn, _, on := br.currentStation()
+		if !on {
+			return nil, fmt.Errorf("radio is off")
+		}
+		ap, ok := stn.(station.ArchiveProvider)
+		if !ok {
+			return nil, fmt.Errorf("%s does not support archives", stn.Name())
+		}
+		return ap.Archives()
+	}
+
+	hooks := web.Hooks{
+		EventCh:       webEventCh,
+		SelectCh:      webSelectCh,
+		FXCh:          webFXCh,
+		ArchivePlayCh: webArchivePlayCh,
+		ArchiveLiveCh: webArchiveLiveCh,
+		ArchiveCtrlCh: webArchiveCtrlCh,
+		StatusCh:      webStatusCh,
+		PlaylistFn:    playlistFn,
+		ArchivesFn:    archivesFn,
+	}
+	if err := br.web.ListenAndUpdate(hooks); err != nil {
 		return fmt.Errorf("Web.Listen failed: %w", err)
 	}
 	defer br.stop()
@@ -234,9 +404,9 @@ func (br *BossRadio) Run() error {
 	statusUpdateTicker := time.NewTicker(30 * time.Second)
 	defer statusUpdateTicker.Stop()
 
-	// Poll local Bluetooth AVRCP metadata more frequently when in Bluetooth mode.
-	btStatusTicker := time.NewTicker(2 * time.Second)
-	defer btStatusTicker.Stop()
+	// Poll local Bluetooth AVRCP metadata & archive playback position every 2s.
+	fastTicker := time.NewTicker(2 * time.Second)
+	defer fastTicker.Stop()
 
 	for {
 		select {
@@ -268,9 +438,30 @@ func (br *BossRadio) Run() error {
 			}
 			webStatusCh <- br.webStatus()
 
-		case <-btStatusTicker.C:
+		case show := <-webArchivePlayCh:
+			log.Printf("got web archive play %q", show.Title)
+			if err := br.playArchive(show); err != nil {
+				log.Printf("playArchive failed: %v", err)
+			}
+			webStatusCh <- br.webStatus()
+
+		case <-webArchiveLiveCh:
+			log.Printf("got web archive return to live")
+			if err := br.returnToLive(); err != nil {
+				return err
+			}
+			webStatusCh <- br.webStatus()
+
+		case ctrl := <-webArchiveCtrlCh:
+			log.Printf("got web archive ctrl %+v", ctrl)
+			br.handleArchiveCtrl(ctrl)
+			webStatusCh <- br.webStatus()
+
+		case <-fastTicker.C:
 			if br.state == stateOn {
-				if _, ok := br.stns[br.stnIdx].(*station.Bluetooth); ok {
+				if br.activeArchive != nil {
+					br.web.Update(br.webStatus())
+				} else if _, ok := br.stns[br.stnIdx].(*station.Bluetooth); ok {
 					prev := br.curStatus
 					br.curStatus = br.stns[br.stnIdx].Status()
 					if br.curStatus != prev {
@@ -282,7 +473,7 @@ func (br *BossRadio) Run() error {
 			continue
 
 		case <-statusUpdateTicker.C:
-			if br.state == stateOn {
+			if br.state == stateOn && br.activeArchive == nil {
 				br.updateStatus()
 			}
 			br.web.Update(br.webStatus())
@@ -340,7 +531,6 @@ func (br *BossRadio) updateDisplay() {
 	default:
 		panic(fmt.Sprintf("unknown state: %v", br.state))
 	}
-
 }
 
 func (br *BossRadio) showStatus() {
@@ -375,17 +565,30 @@ func (br *BossRadio) showClock() {
 func (br *BossRadio) play() error {
 	stn := br.stns[br.stnIdx]
 	br.stop()
-	cmd := stn.StreamCmd()
-	if af := fxModes[br.fxIdx].filter; af != "" && filepath.Base(cmd.Path) == "mpv" {
-		args := append([]string{"--af=" + af}, cmd.Args[1:]...)
-		cmd = exec.Command(cmd.Path, args...)
+
+	var cmd *exec.Cmd
+	if br.activeArchive != nil {
+		_ = os.Remove(mpvSocketPath)
+		args := []string{"--no-video", "--input-ipc-server=" + mpvSocketPath}
+		if af := fxModes[br.fxIdx].filter; af != "" {
+			args = append(args, "--af="+af)
+		}
+		args = append(args, br.activeArchive.StreamURLs...)
+		cmd = exec.Command("mpv", args...)
+	} else {
+		cmd = stn.StreamCmd()
+		if af := fxModes[br.fxIdx].filter; af != "" && filepath.Base(cmd.Path) == "mpv" {
+			args := append([]string{"--af=" + af}, cmd.Args[1:]...)
+			cmd = exec.Command(cmd.Path, args...)
+		}
 	}
+
 	br.cmd = cmd
 	if err := br.cmd.Start(); err != nil {
 		return err
 	}
 
-	// Flash new station logo for a second.
+	// Flash new station logo for a moment.
 	br.scrn.DrawImage(stn.Logo())
 	br.scrn.Freeze(250 * time.Millisecond)
 	return nil
@@ -400,6 +603,7 @@ func (br *BossRadio) stop() {
 	}
 	_ = br.cmd.Wait()
 	br.cmd = nil
+	_ = os.Remove(mpvSocketPath)
 }
 
 func (br *BossRadio) Destroy() {
