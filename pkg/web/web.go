@@ -373,12 +373,12 @@ const tpl = `<!DOCTYPE html>
 				inset 0 1px 0 rgba(255, 190, 180, 0.10),
 				inset 0 0 24px rgba(0, 0, 0, 0.52);
 			border-radius: 14px;
-			padding: 12px 13px 13px;
+			padding: 14px 14px 15px;
 			backdrop-filter: blur(1px);
 			-webkit-backdrop-filter: blur(1px);
 			display: flex;
 			flex-direction: column;
-			gap: 9px;
+			gap: 11px;
 		}
 
 		.header {
@@ -436,12 +436,12 @@ const tpl = `<!DOCTYPE html>
 				rgba(5, 3, 4, 0.58);
 			border: 1px solid rgba(255, 36, 56, 0.32);
 			border-radius: 6px;
-			padding: 10px 12px;
-			min-height: 82px;
+			padding: 12px 13px;
+			min-height: 94px;
 			display: flex;
 			flex-direction: column;
 			justify-content: center;
-			gap: 3px;
+			gap: 4px;
 			box-shadow:
 				inset 0 0 22px rgba(0, 0, 0, 0.92),
 				inset 0 0 6px rgba(255, 36, 56, 0.18);
@@ -543,7 +543,7 @@ const tpl = `<!DOCTYPE html>
 		.presets {
 			display: grid;
 			grid-template-columns: repeat(3, 1fr);
-			gap: 5px;
+			gap: 7px;
 		}
 
 		.preset {
@@ -552,9 +552,9 @@ const tpl = `<!DOCTYPE html>
 			justify-content: center;
 			text-align: center;
 			text-decoration: none;
-			min-height: 31px;
-			padding: 3px 2px;
-			font-size: 0.63rem;
+			min-height: 44px;
+			padding: 4px 3px;
+			font-size: 0.68rem;
 			font-weight: 700;
 			letter-spacing: 0.08em;
 			text-transform: uppercase;
@@ -588,8 +588,7 @@ const tpl = `<!DOCTYPE html>
 		.util-row {
 			display: grid;
 			grid-template-columns: 1.25fr 1fr 1fr;
-			gap: 6px;
-			margin-top: 7px;
+			gap: 7px;
 		}
 
 		.fx-btn {
@@ -597,8 +596,8 @@ const tpl = `<!DOCTYPE html>
 			align-items: center;
 			justify-content: space-between;
 			width: 100%;
-			min-height: 34px;
-			padding: 4px 8px;
+			min-height: 44px;
+			padding: 6px 9px;
 			text-decoration: none;
 			font-family: inherit;
 			font-size: 0.68rem;
@@ -1122,52 +1121,61 @@ const tpl = `<!DOCTYPE html>
 				0 0 12px #ff2438;
 		}
 
-		/* D-Pad Grid */
-		.dpad {
-			display: grid;
-			grid-template-columns: repeat(3, 1fr);
-			grid-template-rows: repeat(3, 56px);
-			gap: 7px;
-			padding: 0;
-		}
-
-		.dpad .vol-up   { grid-column: 2; grid-row: 1; }
-		.dpad .prev     { grid-column: 1; grid-row: 2; }
-		.dpad .hub      { grid-column: 2; grid-row: 2; }
-		.dpad .next     { grid-column: 3; grid-row: 2; }
-		.dpad .vol-down { grid-column: 2; grid-row: 3; }
-
-		.hub {
+		/* Horizontal Gain / Volume Deck */
+		.on-stack {
 			display: flex;
 			flex-direction: column;
-			align-items: center;
-			justify-content: center;
-			border-radius: 50%;
-			margin: 6px;
-			background: radial-gradient(circle, rgba(255, 36, 56, 0.14) 0%, rgba(8, 5, 6, 0.52) 70%);
-			border: 1px dashed rgba(255, 36, 56, 0.3);
-			color: var(--ash-dim);
-			font-size: 0.62rem;
-			letter-spacing: 0.14em;
-			text-transform: uppercase;
-			user-select: none;
+			gap: 11px;
 		}
 
-		.hub span {
-			color: var(--sig);
-			font-size: 0.8rem;
-			opacity: 0.7;
+		.vol-deck {
+			display: grid;
+			grid-template-columns: 88px 1fr 88px;
+			gap: 8px;
+			align-items: stretch;
+		}
+
+		.vol-deck .btn {
+			min-height: 54px;
+		}
+
+		.vol-readout {
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			gap: 6px;
+			padding: 8px 10px;
+			background: rgba(6, 4, 5, 0.62);
+			border: 1px solid rgba(255, 36, 56, 0.26);
+			border-radius: 5px;
+			box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.85);
+		}
+
+		.vol-readout-top {
+			display: flex;
+			align-items: baseline;
+			justify-content: space-between;
+			font-size: 0.66rem;
+			letter-spacing: 0.16em;
+			color: var(--ash-dim);
+		}
+
+		.vol-readout-top .vol-val {
+			font-size: 0.85rem;
+			font-weight: 800;
+			color: var(--ash);
+			min-width: 0;
 		}
 
 		/* Dedicated Power / Kill Switch */
 		.power-row {
-			padding-top: 4px;
+			padding-top: 6px;
 			border-top: 1px dashed rgba(255, 36, 56, 0.25);
 		}
 
 		.btn-power {
 			width: 100%;
-			min-height: 46px;
+			min-height: 50px;
 			flex-direction: row;
 			gap: 10px;
 			border-color: rgba(255, 36, 56, 0.55);
@@ -1271,14 +1279,8 @@ const tpl = `<!DOCTYPE html>
 			</div>
 		</div>
 
-		<div id="on-controls"{{if not .Power}} class="hidden"{{end}}>
-			<div class="vol-meter" id="vol-meter"{{if lt .Volume 0}} style="display:none"{{end}}>
-				<span>GAIN</span>
-				<div class="vol-track"><div class="vol-fill" id="vol-fill" style="width: {{.Volume}}%"></div></div>
-				<span class="vol-val" id="vol-val">{{.Volume}}%</span>
-			</div>
-
-			<div class="presets" id="presets" style="margin-top: 8px;">
+		<div id="on-controls" class="on-stack{{if not .Power}} hidden{{end}}">
+			<div class="presets" id="presets">
 				{{range $i, $name := .Stations}}
 					<a class="preset{{if eq $i $.StationIdx}} active{{end}}" href="/station?i={{$i}}" data-action="/station?i={{$i}}">{{$name}}</a>
 				{{end}}
@@ -1299,28 +1301,23 @@ const tpl = `<!DOCTYPE html>
 				</button>
 			</div>
 
-			<nav class="dpad" aria-label="Radio Controls" style="margin-top: 8px;">
-				<a class="btn vol-up" href="/vol_up" data-action="/vol_up" aria-label="Volume Up">
-					<span class="glyph">&#9650;</span>
-					<span class="label">VOL +</span>
+			<div class="vol-deck" aria-label="Volume Controls">
+				<a class="btn" href="/vol_down" data-action="/vol_down" aria-label="Volume Down">
+					<span class="glyph">&minus;</span>
+					<span class="label">VOL</span>
 				</a>
-				<a class="btn prev" href="/prev" data-action="/prev" aria-label="Previous Station">
-					<span class="glyph">&#9664;</span>
-					<span class="label">PREV</span>
-				</a>
-				<div class="hub" aria-hidden="true">
-					<span>&#8767;</span>
-					TUNER
+				<div class="vol-readout" id="vol-meter"{{if lt .Volume 0}} style="visibility:hidden"{{end}}>
+					<div class="vol-readout-top">
+						<span>GAIN</span>
+						<span class="vol-val" id="vol-val">{{.Volume}}%</span>
+					</div>
+					<div class="vol-track"><div class="vol-fill" id="vol-fill" style="width: {{.Volume}}%"></div></div>
 				</div>
-				<a class="btn next" href="/next" data-action="/next" aria-label="Next Station">
-					<span class="glyph">&#9654;</span>
-					<span class="label">NEXT</span>
+				<a class="btn" href="/vol_up" data-action="/vol_up" aria-label="Volume Up">
+					<span class="glyph">+</span>
+					<span class="label">VOL</span>
 				</a>
-				<a class="btn vol-down" href="/vol_down" data-action="/vol_down" aria-label="Volume Down">
-					<span class="glyph">&#9660;</span>
-					<span class="label">VOL &minus;</span>
-				</a>
-			</nav>
+			</div>
 		</div>
 
 		<div class="power-row">
@@ -1510,12 +1507,12 @@ const tpl = `<!DOCTYPE html>
 			}
 
 			if (typeof st.volume === 'number' && st.volume >= 0) {
-				volMeter.style.display = '';
+				volMeter.style.visibility = '';
 				const v = Math.max(0, Math.min(100, st.volume));
 				volFill.style.width = v + '%';
 				volVal.textContent = v + '%';
 			} else {
-				volMeter.style.display = 'none';
+				volMeter.style.visibility = 'hidden';
 			}
 
 			if (st.fx) {
