@@ -304,7 +304,7 @@ const tpl = `<!DOCTYPE html>
 			display: flex;
 			align-items: center;
 			justify-content: center;
-			padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+			padding: max(8px, env(safe-area-inset-top)) 10px max(8px, env(safe-area-inset-bottom));
 			position: relative;
 			overflow-x: hidden;
 		}
@@ -349,12 +349,12 @@ const tpl = `<!DOCTYPE html>
 				inset 0 1px 0 rgba(255, 190, 180, 0.10),
 				inset 0 0 24px rgba(0, 0, 0, 0.52);
 			border-radius: 14px;
-			padding: 16px 16px 18px;
+			padding: 12px 13px 13px;
 			backdrop-filter: blur(1px);
 			-webkit-backdrop-filter: blur(1px);
 			display: flex;
 			flex-direction: column;
-			gap: 14px;
+			gap: 9px;
 		}
 
 		.header {
@@ -362,7 +362,7 @@ const tpl = `<!DOCTYPE html>
 			align-items: center;
 			justify-content: space-between;
 			border-bottom: 1px dashed rgba(255, 36, 56, 0.28);
-			padding-bottom: 10px;
+			padding-bottom: 7px;
 		}
 
 		.brand {
@@ -412,12 +412,12 @@ const tpl = `<!DOCTYPE html>
 				rgba(5, 3, 4, 0.58);
 			border: 1px solid rgba(255, 36, 56, 0.32);
 			border-radius: 6px;
-			padding: 14px;
-			min-height: 118px;
+			padding: 10px 12px;
+			min-height: 82px;
 			display: flex;
 			flex-direction: column;
 			justify-content: center;
-			gap: 5px;
+			gap: 3px;
 			box-shadow:
 				inset 0 0 22px rgba(0, 0, 0, 0.92),
 				inset 0 0 6px rgba(255, 36, 56, 0.18);
@@ -439,7 +439,7 @@ const tpl = `<!DOCTYPE html>
 		}
 
 		.station-name {
-			font-size: 1.55rem;
+			font-size: 1.35rem;
 			font-weight: 800;
 			letter-spacing: 0.08em;
 			text-transform: uppercase;
@@ -448,21 +448,21 @@ const tpl = `<!DOCTYPE html>
 				0 0 10px rgba(255, 36, 56, 0.6),
 				-1.5px 0 rgba(255, 36, 56, 0.7),
 				1.5px 0 rgba(0, 240, 220, 0.25);
-			line-height: 1.15;
+			line-height: 1.12;
 			word-break: break-word;
 		}
 
 		.meta {
-			font-size: 0.9rem;
+			font-size: 0.84rem;
 			color: var(--ash);
 			opacity: 0.92;
-			line-height: 1.3;
+			line-height: 1.25;
 			word-break: break-word;
 			text-shadow: 0 0 6px rgba(255, 36, 56, 0.22);
 		}
 
 		.meta.sub {
-			font-size: 0.8rem;
+			font-size: 0.76rem;
 			color: #a69993;
 		}
 
@@ -519,7 +519,7 @@ const tpl = `<!DOCTYPE html>
 		.presets {
 			display: grid;
 			grid-template-columns: repeat(3, 1fr);
-			gap: 6px;
+			gap: 5px;
 		}
 
 		.preset {
@@ -528,9 +528,9 @@ const tpl = `<!DOCTYPE html>
 			justify-content: center;
 			text-align: center;
 			text-decoration: none;
-			min-height: 36px;
-			padding: 4px 2px;
-			font-size: 0.65rem;
+			min-height: 31px;
+			padding: 3px 2px;
+			font-size: 0.63rem;
 			font-weight: 700;
 			letter-spacing: 0.08em;
 			text-transform: uppercase;
@@ -565,7 +565,7 @@ const tpl = `<!DOCTYPE html>
 			display: grid;
 			grid-template-columns: 1.25fr 1fr 1fr;
 			gap: 6px;
-			margin-top: 10px;
+			margin-top: 7px;
 		}
 
 		.fx-btn {
@@ -573,8 +573,8 @@ const tpl = `<!DOCTYPE html>
 			align-items: center;
 			justify-content: space-between;
 			width: 100%;
-			min-height: 40px;
-			padding: 6px 10px;
+			min-height: 34px;
+			padding: 4px 8px;
 			text-decoration: none;
 			font-family: inherit;
 			font-size: 0.68rem;
@@ -796,8 +796,8 @@ const tpl = `<!DOCTYPE html>
 		.arch-bar {
 			display: flex;
 			flex-direction: column;
-			gap: 8px;
-			padding: 10px;
+			gap: 6px;
+			padding: 7px 8px;
 			background: rgba(14, 7, 8, 0.72);
 			border: 1px solid rgba(255, 36, 56, 0.42);
 			border-radius: 6px;
@@ -850,7 +850,7 @@ const tpl = `<!DOCTYPE html>
 			display: flex;
 			align-items: center;
 			justify-content: center;
-			min-height: 38px;
+			min-height: 32px;
 			font-family: inherit;
 			font-size: 0.72rem;
 			font-weight: 700;
@@ -935,11 +935,11 @@ const tpl = `<!DOCTYPE html>
 				calc(100% - 7px) 100%, 0% 100%, 0% 7px
 			);
 			box-shadow:
-				0 5px 0 #050304,
-				0 8px 16px rgba(0, 0, 0, 0.75),
+				0 4px 0 #050304,
+				0 6px 12px rgba(0, 0, 0, 0.75),
 				inset 0 1px 0 rgba(255, 160, 150, 0.12),
 				inset 0 -2px 6px rgba(0, 0, 0, 0.85);
-			min-height: 70px;
+			min-height: 54px;
 			user-select: none;
 			-webkit-user-select: none;
 			transition: transform 60ms ease, box-shadow 80ms ease, border-color 80ms ease, color 80ms ease;
@@ -963,7 +963,7 @@ const tpl = `<!DOCTYPE html>
 		}
 
 		.btn .glyph {
-			font-size: 1.4rem;
+			font-size: 1.2rem;
 			line-height: 1;
 			color: var(--sig);
 			text-shadow:
@@ -973,9 +973,9 @@ const tpl = `<!DOCTYPE html>
 		}
 
 		.btn .label {
-			font-size: 0.72rem;
+			font-size: 0.66rem;
 			font-weight: 700;
-			letter-spacing: 0.18em;
+			letter-spacing: 0.16em;
 			text-transform: uppercase;
 			color: var(--ash);
 		}
@@ -1009,9 +1009,9 @@ const tpl = `<!DOCTYPE html>
 		.dpad {
 			display: grid;
 			grid-template-columns: repeat(3, 1fr);
-			grid-template-rows: repeat(3, 72px);
-			gap: 10px;
-			padding: 2px 0;
+			grid-template-rows: repeat(3, 56px);
+			gap: 7px;
+			padding: 0;
 		}
 
 		.dpad .vol-up   { grid-column: 2; grid-row: 1; }
@@ -1044,13 +1044,13 @@ const tpl = `<!DOCTYPE html>
 
 		/* Dedicated Power / Kill Switch */
 		.power-row {
-			padding-top: 6px;
+			padding-top: 4px;
 			border-top: 1px dashed rgba(255, 36, 56, 0.25);
 		}
 
 		.btn-power {
 			width: 100%;
-			min-height: 58px;
+			min-height: 46px;
 			flex-direction: row;
 			gap: 10px;
 			border-color: rgba(255, 36, 56, 0.55);
@@ -1161,7 +1161,7 @@ const tpl = `<!DOCTYPE html>
 				<span class="vol-val" id="vol-val">{{.Volume}}%</span>
 			</div>
 
-			<div class="presets" id="presets" style="margin-top: 12px;">
+			<div class="presets" id="presets" style="margin-top: 8px;">
 				{{range $i, $name := .Stations}}
 					<a class="preset{{if eq $i $.StationIdx}} active{{end}}" href="/station?i={{$i}}" data-action="/station?i={{$i}}">{{$name}}</a>
 				{{end}}
@@ -1182,7 +1182,7 @@ const tpl = `<!DOCTYPE html>
 				</button>
 			</div>
 
-			<nav class="dpad" aria-label="Radio Controls" style="margin-top: 12px;">
+			<nav class="dpad" aria-label="Radio Controls" style="margin-top: 8px;">
 				<a class="btn vol-up" href="/vol_up" data-action="/vol_up" aria-label="Volume Up">
 					<span class="glyph">&#9650;</span>
 					<span class="label">VOL +</span>
