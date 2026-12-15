@@ -33,3 +33,20 @@ type Status struct {
 	Artist string
 	Track  string
 }
+
+type PlaylistEntry struct {
+	Time   string `json:"time,omitempty"`
+	Artist string `json:"artist,omitempty"`
+	Track  string `json:"track,omitempty"`
+	Album  string `json:"album,omitempty"`
+}
+
+type Playlist struct {
+	Show    string          `json:"show,omitempty"`
+	URL     string          `json:"url,omitempty"`
+	Entries []PlaylistEntry `json:"entries"`
+}
+
+type PlaylistProvider interface {
+	Playlist() (Playlist, error)
+}

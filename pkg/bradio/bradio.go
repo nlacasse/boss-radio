@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/itchyny/volume-go"
@@ -52,6 +53,7 @@ type BossRadio struct {
 	web    *web.Web
 	scrn   *screen.Screen
 
+	stnMu     sync.RWMutex
 	state     state
 	cmd       *exec.Cmd
 	stns      []station.Station
@@ -78,10 +80,12 @@ func NewBossRadio(stns []station.Station) (*BossRadio, error) {
 }
 
 func (br *BossRadio) turnDial(dt dialTurn) error {
+	br.stnMu.Lock()
 	br.stnIdx = (br.stnIdx + int(dt)) % len(br.stns)
 	if br.stnIdx < 0 {
 		br.stnIdx += len(br.stns)
 	}
+	br.stnMu.Unlock()
 	if err := br.play(); err != nil {
 		return err
 	}
@@ -93,13 +97,24 @@ func (br *BossRadio) selectStation(idx int) error {
 	if idx < 0 || idx >= len(br.stns) {
 		return nil
 	}
+	br.stnMu.Lock()
 	br.stnIdx = idx
 	br.state = stateOn
+	br.stnMu.Unlock()
 	if err := br.play(); err != nil {
 		return err
 	}
 	br.updateStatus()
 	return nil
+}
+
+func (br *BossRadio) currentStation() (station.Station, bool) {
+	br.stnMu.RLock()
+	defer br.stnMu.RUnlock()
+	if br.state != stateOn || br.stnIdx < 0 || br.stnIdx >= len(br.stns) {
+		return nil, false
+	}
+	return br.stns[br.stnIdx], true
 }
 
 func (br *BossRadio) cycleFX() error {
@@ -126,12 +141,14 @@ func (br *BossRadio) webStatus() web.Status {
 	if err != nil {
 		vol = -1
 	}
+	_, hasPlaylist := br.stns[br.stnIdx].(station.PlaylistProvider)
 	st := web.Status{
-		Power:      br.state == stateOn,
-		StationIdx: br.stnIdx,
-		Volume:     vol,
-		Stations:   names,
-		FX:         fxModes[br.fxIdx].name,
+		Power:       br.state == stateOn,
+		StationIdx:  br.stnIdx,
+		Volume:      vol,
+		Stations:    names,
+		FX:          fxModes[br.fxIdx].name,
+		HasPlaylist: hasPlaylist,
 	}
 	if br.state == stateOn {
 		st.Name = br.stns[br.stnIdx].Name()
@@ -160,13 +177,17 @@ func (br *BossRadio) turnVolume(delta int) error {
 func (br *BossRadio) power() error {
 	if br.state == stateOn {
 		// Turning off.
+		br.stnMu.Lock()
 		br.state = stateOff
+		br.stnMu.Unlock()
 		br.stop()
 		return nil
 	}
 
 	// Turning on.
+	br.stnMu.Lock()
 	br.state = stateOn
+	br.stnMu.Unlock()
 	if err := br.play(); err != nil {
 		return err
 	}
@@ -191,7 +212,18 @@ func (br *BossRadio) Run() error {
 		return fmt.Errorf("Remote.Listen failed: %w", err)
 	}
 	br.web.Update(br.webStatus())
-	if err := br.web.ListenAndUpdate(webEventCh, webSelectCh, webFXCh, webStatusCh); err != nil {
+	playlistFn := func() (station.Playlist, error) {
+		stn, on := br.currentStation()
+		if !on {
+			return station.Playlist{}, fmt.Errorf("radio is off")
+		}
+		pp, ok := stn.(station.PlaylistProvider)
+		if !ok {
+			return station.Playlist{}, fmt.Errorf("%s does not support playlists", stn.Name())
+		}
+		return pp.Playlist()
+	}
+	if err := br.web.ListenAndUpdate(webEventCh, webSelectCh, webFXCh, playlistFn, webStatusCh); err != nil {
 		return fmt.Errorf("Web.Listen failed: %w", err)
 	}
 	defer br.stop()

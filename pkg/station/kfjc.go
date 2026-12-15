@@ -5,18 +5,25 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"image"
 	_ "image/gif"
 	"io"
 	"log"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
 
 //go:embed images/kfjc-devil.gif
 var kfjcLogoBytes []byte
+
+var (
+	kfjcRowRe = regexp.MustCompile(`(?is)<tr>\s*<td[^>]*class="is-muted"[^>]*>(.*?)</td>\s*<td>\s*<b>(.*?)</b>(.*?)</td>\s*<td>(.*?)</td>`)
+	kfjcTagRe = regexp.MustCompile(`<[^>]*>`)
+)
 
 type kfjcStatus struct {
 	ProgramName string `json:"program_name"`
@@ -30,7 +37,10 @@ type Kfjc struct {
 	logo image.Image
 }
 
-var _ Station = (*Kfjc)(nil)
+var (
+	_ Station          = (*Kfjc)(nil)
+	_ PlaylistProvider = (*Kfjc)(nil)
+)
 
 func NewKfjc() *Kfjc {
 	logo, _, err := image.Decode(bytes.NewReader(kfjcLogoBytes))
@@ -93,4 +103,46 @@ func (kfjc *Kfjc) Status() Status {
 		Artist: strings.TrimSpace(ks.Artist),
 		Track:  strings.TrimSpace(ks.TrackTitle),
 	}
+}
+
+func cleanHTMLText(s string) string {
+	s = kfjcTagRe.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func (kfjc *Kfjc) Playlist() (Playlist, error) {
+	const pageURL = "https://kfjc.org/listen/playlist"
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(pageURL)
+	if err != nil {
+		return Playlist{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return Playlist{}, err
+	}
+
+	matches := kfjcRowRe.FindAllSubmatch(body, -1)
+	entries := make([]PlaylistEntry, 0, len(matches))
+	// Reverse so newest track is first.
+	for i := len(matches) - 1; i >= 0; i-- {
+		m := matches[i]
+		entry := PlaylistEntry{
+			Time:   cleanHTMLText(string(m[1])),
+			Artist: cleanHTMLText(string(m[2])),
+			Track:  cleanHTMLText(string(m[3])),
+			Album:  cleanHTMLText(string(m[4])),
+		}
+		if entry.Artist != "" || entry.Track != "" {
+			entries = append(entries, entry)
+		}
+	}
+
+	return Playlist{
+		Show:    kfjc.Status().Show,
+		URL:     pageURL,
+		Entries: entries,
+	}, nil
 }

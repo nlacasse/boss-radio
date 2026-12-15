@@ -22,13 +22,14 @@ var evMap = map[string]events.Event{
 }
 
 type Status struct {
-	Power      bool           `json:"power"`
-	Name       string         `json:"name"`
-	StationIdx int            `json:"station_idx"`
-	Status     station.Status `json:"status"`
-	Volume     int            `json:"volume"`
-	Stations   []string       `json:"stations"`
-	FX         string         `json:"fx"`
+	Power       bool           `json:"power"`
+	Name        string         `json:"name"`
+	StationIdx  int            `json:"station_idx"`
+	Status      station.Status `json:"status"`
+	Volume      int            `json:"volume"`
+	Stations    []string       `json:"stations"`
+	FX          string         `json:"fx"`
+	HasPlaylist bool           `json:"has_playlist"`
 }
 
 type Web struct {
@@ -63,7 +64,13 @@ func writeJSON(res http.ResponseWriter, st Status) {
 	}
 }
 
-func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, selectCh chan<- int, fxCh chan<- struct{}, statusCh <-chan Status) error {
+func (w *Web) ListenAndUpdate(
+	eventCh chan<- events.Event,
+	selectCh chan<- int,
+	fxCh chan<- struct{},
+	playlistFn func() (station.Playlist, error),
+	statusCh <-chan Status,
+) error {
 	t, err := template.New("FreqM0d").Parse(tpl)
 	if err != nil {
 		return err
@@ -84,6 +91,20 @@ func (w *Web) ListenAndUpdate(eventCh chan<- events.Event, selectCh chan<- int, 
 		st := w.status
 		w.stMu.RUnlock()
 		writeJSON(res, st)
+	})
+
+	http.HandleFunc("/api/playlist", func(res http.ResponseWriter, _ *http.Request) {
+		res.Header().Set("Content-Type", "application/json")
+		res.Header().Set("Cache-Control", "no-store")
+		pl, err := playlistFn()
+		if err != nil {
+			res.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(res).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		if err := json.NewEncoder(res).Encode(pl); err != nil {
+			log.Printf("Playlist JSON encode failed: %v", err)
+		}
 	})
 
 	http.HandleFunc("/station", func(res http.ResponseWriter, req *http.Request) {
@@ -455,19 +476,26 @@ const tpl = `<!DOCTYPE html>
 			background: rgba(255, 36, 56, 0.35);
 		}
 
-		/* FX decay circuit toggle */
+		/* Utility row: FX toggle + Playlist button */
+		.util-row {
+			display: grid;
+			grid-template-columns: 1.35fr 1fr;
+			gap: 8px;
+			margin-top: 10px;
+		}
+
 		.fx-btn {
 			display: flex;
 			align-items: center;
 			justify-content: space-between;
 			width: 100%;
 			min-height: 40px;
-			padding: 6px 12px;
-			margin-top: 10px;
+			padding: 6px 10px;
 			text-decoration: none;
-			font-size: 0.72rem;
+			font-family: inherit;
+			font-size: 0.68rem;
 			font-weight: 700;
-			letter-spacing: 0.16em;
+			letter-spacing: 0.13em;
 			text-transform: uppercase;
 			color: var(--ash);
 			background: rgba(16, 11, 12, 0.64);
@@ -476,9 +504,10 @@ const tpl = `<!DOCTYPE html>
 				5px 0%, 100% 0%, 100% calc(100% - 5px),
 				calc(100% - 5px) 100%, 0% 100%, 0% 5px
 			);
+			cursor: pointer;
 			user-select: none;
 			-webkit-user-select: none;
-			transition: border-color 80ms ease, background 80ms ease, box-shadow 80ms ease;
+			transition: border-color 80ms ease, background 80ms ease, box-shadow 80ms ease, opacity 120ms ease;
 		}
 
 		.fx-btn .fx-tag {
@@ -500,9 +529,183 @@ const tpl = `<!DOCTYPE html>
 			text-shadow: -1px 0 var(--sig), 1px 0 rgba(0, 255, 220, 0.5);
 		}
 
-		.fx-btn:active {
+		.fx-btn:active:not(:disabled) {
 			transform: translateY(1px);
 			border-color: var(--sig);
+		}
+
+		.pl-btn {
+			justify-content: center;
+			gap: 6px;
+		}
+
+		.pl-btn:disabled {
+			opacity: 0.32;
+			border-style: dashed;
+			border-color: rgba(120, 90, 90, 0.35);
+			color: var(--ash-dim);
+			cursor: not-allowed;
+			box-shadow: none;
+		}
+
+		/* Playlist drawer overlay */
+		.pl-overlay {
+			position: fixed;
+			inset: 0;
+			z-index: 20;
+			background: rgba(4, 2, 3, 0.76);
+			backdrop-filter: blur(4px);
+			-webkit-backdrop-filter: blur(4px);
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+		}
+
+		.pl-panel {
+			width: 100%;
+			max-width: 420px;
+			max-height: 82dvh;
+			display: flex;
+			flex-direction: column;
+			background:
+				linear-gradient(165deg, rgba(26, 15, 16, 0.92) 0%, rgba(8, 6, 7, 0.96) 100%);
+			border: 1px solid rgba(255, 36, 56, 0.48);
+			border-radius: 12px;
+			box-shadow:
+				0 24px 60px rgba(0, 0, 0, 0.9),
+				0 0 24px rgba(255, 36, 56, 0.16),
+				inset 0 0 24px rgba(0, 0, 0, 0.75);
+			overflow: hidden;
+		}
+
+		.pl-head {
+			display: flex;
+			align-items: flex-start;
+			justify-content: space-between;
+			gap: 10px;
+			padding: 14px 14px 10px;
+			border-bottom: 1px dashed rgba(255, 36, 56, 0.32);
+		}
+
+		.pl-title {
+			font-size: 0.85rem;
+			font-weight: 800;
+			letter-spacing: 0.18em;
+			text-transform: uppercase;
+			color: var(--sig);
+			text-shadow: -1px 0 rgba(255, 36, 56, 0.7), 1px 0 rgba(0, 240, 220, 0.25);
+		}
+
+		.pl-show {
+			margin-top: 3px;
+			font-size: 0.74rem;
+			color: var(--ash);
+			opacity: 0.85;
+			word-break: break-word;
+		}
+
+		.pl-actions {
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			flex-shrink: 0;
+		}
+
+		.pl-icon-btn {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			min-width: 32px;
+			height: 32px;
+			padding: 0 8px;
+			font-family: inherit;
+			font-size: 0.78rem;
+			font-weight: 700;
+			text-decoration: none;
+			color: var(--ash);
+			background: rgba(18, 12, 13, 0.85);
+			border: 1px solid rgba(190, 70, 58, 0.42);
+			border-radius: 4px;
+			cursor: pointer;
+		}
+
+		.pl-icon-btn:active {
+			border-color: var(--sig);
+			color: #fff;
+			background: rgba(255, 36, 56, 0.28);
+		}
+
+		.pl-list {
+			flex: 1;
+			overflow-y: auto;
+			padding: 10px 14px 14px;
+			display: flex;
+			flex-direction: column;
+			gap: 8px;
+			-webkit-overflow-scrolling: touch;
+		}
+
+		.pl-item {
+			padding: 9px 10px;
+			background: rgba(14, 10, 11, 0.72);
+			border-left: 2px solid rgba(190, 70, 58, 0.45);
+			border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+		}
+
+		.pl-item.now {
+			border-left-color: var(--sig);
+			background: rgba(255, 36, 56, 0.12);
+			box-shadow: inset 0 0 12px rgba(255, 36, 56, 0.12);
+		}
+
+		.pl-row-top {
+			display: flex;
+			justify-content: space-between;
+			align-items: baseline;
+			gap: 8px;
+		}
+
+		.pl-artist {
+			font-size: 0.84rem;
+			font-weight: 700;
+			color: #fff;
+			word-break: break-word;
+		}
+
+		.pl-item.now .pl-artist {
+			color: var(--sig);
+			text-shadow: 0 0 8px rgba(255, 36, 56, 0.45);
+		}
+
+		.pl-time {
+			font-size: 0.68rem;
+			color: var(--ash-dim);
+			white-space: nowrap;
+			flex-shrink: 0;
+		}
+
+		.pl-track {
+			margin-top: 2px;
+			font-size: 0.8rem;
+			color: var(--ash);
+			word-break: break-word;
+		}
+
+		.pl-album {
+			margin-top: 2px;
+			font-size: 0.72rem;
+			color: var(--ash-dim);
+			word-break: break-word;
+		}
+
+		.pl-empty {
+			padding: 28px 12px;
+			text-align: center;
+			font-size: 0.8rem;
+			letter-spacing: 0.16em;
+			color: var(--ash-dim);
+			text-transform: uppercase;
 		}
 
 		/* Hardware button base */
@@ -742,10 +945,16 @@ const tpl = `<!DOCTYPE html>
 				{{end}}
 			</div>
 
-			<a id="fx-btn" class="fx-btn{{if and .FX (ne .FX "CLEAN")}} engaged{{end}}" href="/fx" data-action="/fx" aria-label="Cycle Audio FX">
-				<span class="fx-tag">DECAY FX</span>
-				<span class="fx-mode" id="fx-mode">{{if .FX}}{{.FX}}{{else}}CLEAN{{end}}</span>
-			</a>
+			<div class="util-row">
+				<a id="fx-btn" class="fx-btn{{if and .FX (ne .FX "CLEAN")}} engaged{{end}}" href="/fx" data-action="/fx" aria-label="Cycle Audio FX">
+					<span class="fx-tag">FX</span>
+					<span class="fx-mode" id="fx-mode">{{if .FX}}{{.FX}}{{else}}CLEAN{{end}}</span>
+				</a>
+				<button id="playlist-btn" type="button" class="fx-btn pl-btn"{{if not .HasPlaylist}} disabled aria-disabled="true"{{end}} aria-label="Show Playlist">
+					<span>&#9776;</span>
+					<span>PLAYLIST</span>
+				</button>
+			</div>
 
 			<nav class="dpad" aria-label="Radio Controls" style="margin-top: 12px;">
 				<a class="btn vol-up" href="/vol_up" data-action="/vol_up" aria-label="Volume Up">
@@ -779,6 +988,23 @@ const tpl = `<!DOCTYPE html>
 		</div>
 	</main>
 
+	<div id="pl-overlay" class="pl-overlay hidden" role="dialog" aria-modal="true" aria-label="Show Playlist">
+		<div class="pl-panel">
+			<div class="pl-head">
+				<div>
+					<div class="pl-title" id="pl-title">PLAYLIST</div>
+					<div class="pl-show" id="pl-show"></div>
+				</div>
+				<div class="pl-actions">
+					<button type="button" class="pl-icon-btn" id="pl-refresh" title="Refresh Playlist" aria-label="Refresh">&#8635;</button>
+					<a class="pl-icon-btn hidden" id="pl-ext" href="#" target="_blank" rel="noopener" title="Open Source Playlist" aria-label="Open Source">&#8599;</a>
+					<button type="button" class="pl-icon-btn" id="pl-close" title="Close" aria-label="Close">&times;</button>
+				</div>
+			</div>
+			<div class="pl-list" id="pl-list"></div>
+		</div>
+	</div>
+
 	<script>
 	(function() {
 		const remote = document.getElementById('remote');
@@ -792,6 +1018,14 @@ const tpl = `<!DOCTYPE html>
 		const presets = document.getElementById('presets');
 		const fxBtn = document.getElementById('fx-btn');
 		const fxMode = document.getElementById('fx-mode');
+		const playlistBtn = document.getElementById('playlist-btn');
+		const plOverlay = document.getElementById('pl-overlay');
+		const plTitle = document.getElementById('pl-title');
+		const plShow = document.getElementById('pl-show');
+		const plList = document.getElementById('pl-list');
+		const plExt = document.getElementById('pl-ext');
+		const plRefresh = document.getElementById('pl-refresh');
+		const plClose = document.getElementById('pl-close');
 		const powerBtn = document.getElementById('power-btn');
 		const powerLabel = document.getElementById('power-label');
 
@@ -872,6 +1106,13 @@ const tpl = `<!DOCTYPE html>
 				fxBtn.classList.toggle('engaged', st.fx !== 'CLEAN');
 			}
 
+			const hasPl = !!st.has_playlist && !!st.power;
+			playlistBtn.disabled = !hasPl;
+			playlistBtn.setAttribute('aria-disabled', hasPl ? 'false' : 'true');
+			if (!hasPl) {
+				plOverlay.classList.add('hidden');
+			}
+
 			if (Array.isArray(st.stations)) {
 				presets.textContent = '';
 				st.stations.forEach(function(name, i) {
@@ -910,6 +1151,60 @@ const tpl = `<!DOCTYPE html>
 			if (!link) return;
 			ev.preventDefault();
 			sendAction(link.dataset.action);
+		});
+
+		async function loadPlaylist() {
+			plTitle.textContent = 'PLAYLIST // ' + (lastStation || '');
+			plShow.textContent = '';
+			plExt.classList.add('hidden');
+			plList.textContent = '';
+			plList.appendChild(el('div', 'pl-empty', '// SCANNING LOG... //'));
+			try {
+				const res = await fetch('/api/playlist', { cache: 'no-store' });
+				const data = await res.json();
+				plList.textContent = '';
+				if (!res.ok) {
+					plList.appendChild(el('div', 'pl-empty', '// ' + (data.error || 'UNAVAILABLE') + ' //'));
+					return;
+				}
+				if (data.show) plShow.textContent = data.show;
+				if (data.url) {
+					plExt.href = data.url;
+					plExt.classList.remove('hidden');
+				}
+				const entries = Array.isArray(data.entries) ? data.entries : [];
+				if (entries.length === 0) {
+					plList.appendChild(el('div', 'pl-empty', '// NO TRACKS LOGGED //'));
+					return;
+				}
+				entries.forEach(function(item, idx) {
+					const row = el('div', 'pl-item' + (idx === 0 ? ' now' : ''));
+					const top = el('div', 'pl-row-top');
+					top.appendChild(el('div', 'pl-artist', item.artist || item.track || ''));
+					if (item.time) top.appendChild(el('div', 'pl-time', item.time));
+					row.appendChild(top);
+					if (item.artist && item.track) row.appendChild(el('div', 'pl-track', item.track));
+					if (item.album) row.appendChild(el('div', 'pl-album', item.album));
+					plList.appendChild(row);
+				});
+			} catch (e) {
+				plList.textContent = '';
+				plList.appendChild(el('div', 'pl-empty', '// SIGNAL LOST //'));
+			}
+		}
+
+		playlistBtn.addEventListener('click', function() {
+			if (playlistBtn.disabled) return;
+			plOverlay.classList.remove('hidden');
+			loadPlaylist();
+		});
+
+		plRefresh.addEventListener('click', loadPlaylist);
+		plClose.addEventListener('click', function() {
+			plOverlay.classList.add('hidden');
+		});
+		plOverlay.addEventListener('click', function(ev) {
+			if (ev.target === plOverlay) plOverlay.classList.add('hidden');
 		});
 
 		setInterval(async function() {

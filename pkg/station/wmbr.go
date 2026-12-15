@@ -28,6 +28,7 @@ var (
 	wmbrRecentRe   = regexp.MustCompile(`(?is)<(?:p|div)[^>]*class=["']?recent["']?[^>]*>(.*?)</(?:p|div)>`)
 	wmbrTagRe      = regexp.MustCompile(`<[^>]*>`)
 	wmbrTimeRe     = regexp.MustCompile(`(?i)^\d{1,2}:\d{2}\s*(?:am|pm|a|p)?\s*[-:]?\s*`)
+	wmbrTBEntryRe  = regexp.MustCompile(`(?is)<div[^>]*class="[^"]*col-xs-9[^"]*col-Time[^"]*"[^>]*fulltime="[^"]*"[^>]*>(.*?)</div>.*?<div[^>]*class="[^"]*col-xs-9[^"]*col-Artist[^"]*"[^>]*>(.*?)</div>.*?<div[^>]*class="[^"]*col-xs-9[^"]*col-Song[^"]*"[^>]*>(.*?)</div>.*?<div[^>]*class="[^"]*col-xs-9[^"]*col-Album[^"]*"[^>]*>(.*?)</div>`)
 )
 
 type wmbrInfo struct {
@@ -49,7 +50,10 @@ type Wmbr struct {
 	cmd *exec.Cmd
 }
 
-var _ Station = (*Wmbr)(nil)
+var (
+	_ Station          = (*Wmbr)(nil)
+	_ PlaylistProvider = (*Wmbr)(nil)
+)
 
 func NewWmbr() *Wmbr {
 	logo, _, err := image.Decode(bytes.NewReader(wmbrLogoBytes))
@@ -161,4 +165,40 @@ func (wmbr *Wmbr) Status() Status {
 	s.Track = strings.TrimSpace(wmbrNonASCIIRe.ReplaceAllLiteralString(wi.Temp, ""))
 	s.Album = strings.TrimSpace(wi.Weather)
 	return s
+}
+
+func (wmbr *Wmbr) Playlist() (Playlist, error) {
+	const pageURL = "https://track-blaster.com/wmbr/playlist.php?date=latest"
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(pageURL)
+	if err != nil {
+		return Playlist{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return Playlist{}, err
+	}
+
+	matches := wmbrTBEntryRe.FindAllSubmatch(body, -1)
+	entries := make([]PlaylistEntry, 0, len(matches))
+	// Reverse so newest track is first.
+	for i := len(matches) - 1; i >= 0; i-- {
+		m := matches[i]
+		entry := PlaylistEntry{
+			Time:   cleanHTMLText(string(m[1])),
+			Artist: cleanHTMLText(string(m[2])),
+			Track:  cleanHTMLText(string(m[3])),
+			Album:  cleanHTMLText(string(m[4])),
+		}
+		if entry.Artist != "" || entry.Track != "" {
+			entries = append(entries, entry)
+		}
+	}
+
+	return Playlist{
+		Show:    wmbr.Status().Show,
+		URL:     pageURL,
+		Entries: entries,
+	}, nil
 }
