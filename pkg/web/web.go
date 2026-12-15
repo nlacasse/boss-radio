@@ -21,6 +21,13 @@ var evMap = map[string]events.Event{
 	"power":    events.ButtonCenter,
 }
 
+type FXOption struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Desc    string `json:"desc"`
+	Enabled bool   `json:"enabled"`
+}
+
 type Status struct {
 	Power         bool           `json:"power"`
 	Name          string         `json:"name"`
@@ -29,6 +36,7 @@ type Status struct {
 	Volume        int            `json:"volume"`
 	Stations      []string       `json:"stations"`
 	FX            string         `json:"fx"`
+	FXList        []FXOption     `json:"fx_list"`
 	HasPlaylist   bool           `json:"has_playlist"`
 	HasArchive    bool           `json:"has_archive"`
 	ArchiveTitle  string         `json:"archive_title,omitempty"`
@@ -45,7 +53,7 @@ type ArchiveControl struct {
 type Hooks struct {
 	EventCh       chan<- events.Event
 	SelectCh      chan<- int
-	FXCh          chan<- struct{}
+	FXCh          chan<- string
 	ArchivePlayCh chan<- station.ArchiveShow
 	ArchiveLiveCh chan<- struct{}
 	ArchiveCtrlCh chan<- ArchiveControl
@@ -212,20 +220,36 @@ func (w *Web) ListenAndUpdate(h Hooks) error {
 		http.Redirect(res, req, "/", http.StatusTemporaryRedirect)
 	})
 
-	http.HandleFunc("/fx", func(res http.ResponseWriter, req *http.Request) {
+	http.HandleFunc("/api/fx/toggle", func(res http.ResponseWriter, req *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if req.Method == http.MethodPost {
+			_ = json.NewDecoder(req.Body).Decode(&body)
+		} else {
+			body.ID = req.URL.Query().Get("id")
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		log.Printf("serving /fx")
-		h.FXCh <- struct{}{}
+		log.Printf("serving /api/fx/toggle %q", body.ID)
+		h.FXCh <- body.ID
 		st := <-h.StatusCh
 		w.stMu.Lock()
 		w.status = st
 		w.stMu.Unlock()
-		if wantsJSON(req) {
-			writeJSON(res, st)
-			return
-		}
-		http.Redirect(res, req, "/", http.StatusTemporaryRedirect)
+		writeJSON(res, st)
+	})
+
+	http.HandleFunc("/api/fx/clear", func(res http.ResponseWriter, req *http.Request) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		log.Printf("serving /api/fx/clear")
+		h.FXCh <- ""
+		st := <-h.StatusCh
+		w.stMu.Lock()
+		w.status = st
+		w.stMu.Unlock()
+		writeJSON(res, st)
 	})
 
 	for str, ev := range evMap {
@@ -916,6 +940,99 @@ const tpl = `<!DOCTYPE html>
 			border-radius: 2px;
 		}
 
+		/* FX pedalboard grid */
+		.fx-grid {
+			display: grid;
+			grid-template-columns: repeat(2, 1fr);
+			gap: 8px;
+			padding: 12px 14px 14px;
+			overflow-y: auto;
+			-webkit-overflow-scrolling: touch;
+		}
+
+		.pedal {
+			position: relative;
+			display: flex;
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 4px;
+			padding: 11px 10px 10px;
+			text-align: left;
+			font-family: inherit;
+			color: var(--ash);
+			background:
+				linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, transparent 45%),
+				linear-gradient(180deg, rgba(26, 20, 21, 0.88) 0%, rgba(10, 7, 8, 0.94) 100%);
+			border: 1px solid rgba(190, 70, 58, 0.38);
+			clip-path: polygon(
+				6px 0%, 100% 0%, 100% calc(100% - 6px),
+				calc(100% - 6px) 100%, 0% 100%, 0% 6px
+			);
+			cursor: pointer;
+			user-select: none;
+			-webkit-user-select: none;
+			transition: border-color 80ms ease, background 80ms ease, box-shadow 80ms ease, transform 60ms ease;
+		}
+
+		.pedal:active {
+			transform: translateY(1px);
+		}
+
+		.pedal-head {
+			width: 100%;
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 6px;
+		}
+
+		.pedal-name {
+			font-size: 0.74rem;
+			font-weight: 800;
+			letter-spacing: 0.12em;
+			text-transform: uppercase;
+			color: var(--ash);
+		}
+
+		.pedal-led {
+			width: 8px;
+			height: 8px;
+			border-radius: 50%;
+			flex-shrink: 0;
+			background: #2b1819;
+			border: 1px solid #4a2426;
+		}
+
+		.pedal-desc {
+			font-size: 0.64rem;
+			line-height: 1.25;
+			color: var(--ash-dim);
+		}
+
+		.pedal.on {
+			border-color: var(--sig);
+			background:
+				linear-gradient(180deg, rgba(255, 36, 56, 0.24) 0%, rgba(20, 6, 8, 0.94) 100%);
+			box-shadow:
+				0 0 16px rgba(255, 36, 56, 0.35),
+				inset 0 0 12px rgba(255, 36, 56, 0.22);
+		}
+
+		.pedal.on .pedal-name {
+			color: #fff;
+			text-shadow: -1px 0 var(--sig), 1px 0 rgba(0, 255, 220, 0.45);
+		}
+
+		.pedal.on .pedal-led {
+			background: var(--sig);
+			border-color: #ff808b;
+			box-shadow: 0 0 8px var(--sig), 0 0 14px rgba(255, 36, 56, 0.75);
+		}
+
+		.pedal.on .pedal-desc {
+			color: #cfc5be;
+		}
+
 		/* Hardware button base */
 		.btn {
 			position: relative;
@@ -1168,10 +1285,10 @@ const tpl = `<!DOCTYPE html>
 			</div>
 
 			<div class="util-row">
-				<a id="fx-btn" class="fx-btn{{if and .FX (ne .FX "CLEAN")}} engaged{{end}}" href="/fx" data-action="/fx" aria-label="Cycle Audio FX">
+				<button id="fx-btn" type="button" class="fx-btn{{if and .FX (ne .FX "CLEAN")}} engaged{{end}}" aria-label="Open Decay FX Rack">
 					<span class="fx-tag">FX</span>
 					<span class="fx-mode" id="fx-mode">{{if .FX}}{{.FX}}{{else}}CLEAN{{end}}</span>
-				</a>
+				</button>
 				<button id="playlist-btn" type="button" class="fx-btn pl-btn"{{if not .HasPlaylist}} disabled aria-disabled="true"{{end}} aria-label="Show Playlist">
 					<span>&#9776;</span>
 					<span>LIST</span>
@@ -1247,6 +1364,32 @@ const tpl = `<!DOCTYPE html>
 		</div>
 	</div>
 
+	<div id="fx-overlay" class="pl-overlay hidden" role="dialog" aria-modal="true" aria-label="Decay FX Rack">
+		<div class="pl-panel">
+			<div class="pl-head">
+				<div>
+					<div class="pl-title">DECAY FX RACK</div>
+					<div class="pl-show">STACK MULTIPLE CIRCUITS</div>
+				</div>
+				<div class="pl-actions">
+					<button type="button" class="pl-icon-btn" id="fx-clear" title="Bypass All FX">BYPASS</button>
+					<button type="button" class="pl-icon-btn" id="fx-close" title="Close" aria-label="Close">&times;</button>
+				</div>
+			</div>
+			<div class="fx-grid" id="fx-grid">
+				{{range .FXList}}
+					<button type="button" class="pedal{{if .Enabled}} on{{end}}" data-fx-id="{{.ID}}">
+						<span class="pedal-head">
+							<span class="pedal-name">{{.Name}}</span>
+							<span class="pedal-led"></span>
+						</span>
+						<span class="pedal-desc">{{.Desc}}</span>
+					</button>
+				{{end}}
+			</div>
+		</div>
+	</div>
+
 	<script>
 	(function() {
 		const remote = document.getElementById('remote');
@@ -1260,6 +1403,10 @@ const tpl = `<!DOCTYPE html>
 		const presets = document.getElementById('presets');
 		const fxBtn = document.getElementById('fx-btn');
 		const fxMode = document.getElementById('fx-mode');
+		const fxOverlay = document.getElementById('fx-overlay');
+		const fxGrid = document.getElementById('fx-grid');
+		const fxClear = document.getElementById('fx-clear');
+		const fxClose = document.getElementById('fx-close');
 		const playlistBtn = document.getElementById('playlist-btn');
 		const plOverlay = document.getElementById('pl-overlay');
 		const plTitle = document.getElementById('pl-title');
@@ -1374,6 +1521,21 @@ const tpl = `<!DOCTYPE html>
 			if (st.fx) {
 				fxMode.textContent = st.fx;
 				fxBtn.classList.toggle('engaged', st.fx !== 'CLEAN');
+			}
+
+			if (Array.isArray(st.fx_list)) {
+				fxGrid.textContent = '';
+				st.fx_list.forEach(function(fx) {
+					const btn = el('button', 'pedal' + (fx.enabled ? ' on' : ''));
+					btn.type = 'button';
+					btn.dataset.fxId = fx.id;
+					const head = el('span', 'pedal-head');
+					head.appendChild(el('span', 'pedal-name', fx.name));
+					head.appendChild(el('span', 'pedal-led'));
+					btn.appendChild(head);
+					btn.appendChild(el('span', 'pedal-desc', fx.desc));
+					fxGrid.appendChild(btn);
+				});
 			}
 
 			const hasPl = !!st.has_playlist && !!st.power;
@@ -1575,6 +1737,24 @@ const tpl = `<!DOCTYPE html>
 			const btn = ev.target.closest('button[data-arch-seek]');
 			if (!btn) return;
 			postJSON('/api/archive/ctrl', { cmd: 'seek', seconds: parseInt(btn.dataset.archSeek, 10) });
+		});
+
+		fxBtn.addEventListener('click', function() {
+			fxOverlay.classList.remove('hidden');
+		});
+		fxClose.addEventListener('click', function() {
+			fxOverlay.classList.add('hidden');
+		});
+		fxOverlay.addEventListener('click', function(ev) {
+			if (ev.target === fxOverlay) fxOverlay.classList.add('hidden');
+		});
+		fxClear.addEventListener('click', function() {
+			postJSON('/api/fx/clear');
+		});
+		fxGrid.addEventListener('click', function(ev) {
+			const pedal = ev.target.closest('button[data-fx-id]');
+			if (!pedal) return;
+			postJSON('/api/fx/toggle', { id: pedal.dataset.fxId });
 		});
 
 		setInterval(async function() {

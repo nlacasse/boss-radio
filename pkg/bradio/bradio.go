@@ -39,16 +39,22 @@ var (
 	dialTurnRight dialTurn = 1
 )
 
-type fxMode struct {
+type fxDef struct {
+	id     string
 	name   string
+	desc   string
 	filter string
 }
 
-var fxModes = []fxMode{
-	{name: "CLEAN", filter: ""},
-	{name: "SHORTWAVE", filter: "lavfi=[highpass=f=300,lowpass=f=3000,acrusher=bits=10:mode=log:aa=1]"},
-	{name: "TAPE DECAY", filter: "lavfi=[vibrato=f=1.8:d=0.25,lowpass=f=4500]"},
-	{name: "DUB FEEDBACK", filter: "lavfi=[aecho=0.8:0.65:320|640:0.45|0.3]"},
+var fxDefs = []fxDef{
+	{id: "shortwave", name: "SHORTWAVE", desc: "320Hz–2.8kHz AM bandpass", filter: "highpass=f=320,lowpass=f=2800"},
+	{id: "bitcrush", name: "BITCRUSH", desc: "8-bit lo-fi digital grit", filter: "acrusher=bits=8:mode=log:aa=1:samples=3"},
+	{id: "tape", name: "TAPE DECAY", desc: "warped cassette wow & flutter", filter: "vibrato=f=1.8:d=0.25,lowpass=f=4500"},
+	{id: "echo", name: "DUB ECHO", desc: "cavernous tape feedback delay", filter: "aecho=0.8:0.65:320|640:0.42|0.28"},
+	{id: "phaser", name: "PHASER", desc: "swirling analog phase shift", filter: "aphaser=in_gain=0.6:out_gain=0.7:delay=3.0:decay=0.5:speed=0.5:type=t"},
+	{id: "flanger", name: "FLANGER", desc: "metallic jet comb feedback", filter: "flanger=delay=4:depth=3:regen=40:width=75:speed=0.4"},
+	{id: "tremolo", name: "TREMOLO", desc: "pulsing chopper modulation", filter: "tremolo=f=4.5:d=0.7"},
+	{id: "bass", name: "SUB BASS", desc: "blown-speaker low-end boost", filter: "bass=g=8:f=95:w=0.6"},
 }
 
 type BossRadio struct {
@@ -63,7 +69,7 @@ type BossRadio struct {
 	cmd           *exec.Cmd
 	stns          []station.Station
 	stnIdx        int
-	fxIdx         int
+	fxEnabled     map[string]bool
 	activeArchive *station.ArchiveShow
 	curStatus     station.Status
 }
@@ -75,12 +81,13 @@ func NewBossRadio(stns []station.Station) (*BossRadio, error) {
 	}
 
 	return &BossRadio{
-		btn:    button.New(),
-		remote: remote.New(),
-		web:    web.New(),
-		scrn:   scrn,
-		state:  stateOff,
-		stns:   stns,
+		btn:       button.New(),
+		remote:    remote.New(),
+		web:       web.New(),
+		scrn:      scrn,
+		state:     stateOff,
+		stns:      stns,
+		fxEnabled: make(map[string]bool),
 	}, nil
 }
 
@@ -218,16 +225,66 @@ func (br *BossRadio) currentStation() (station.Station, *station.ArchiveShow, bo
 	return br.stns[br.stnIdx], archCopy, true
 }
 
-func (br *BossRadio) cycleFX() error {
-	br.fxIdx = (br.fxIdx + 1) % len(fxModes)
-	fx := fxModes[br.fxIdx]
-	if br.state == stateOn {
-		if err := br.play(); err != nil {
-			return err
+func (br *BossRadio) activeFilter() string {
+	var parts []string
+	for _, fx := range fxDefs {
+		if br.fxEnabled[fx.id] {
+			parts = append(parts, fx.filter)
 		}
 	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "lavfi=[" + strings.Join(parts, ",") + "]"
+}
+
+func (br *BossRadio) fxSummary() string {
+	var active []string
+	for _, fx := range fxDefs {
+		if br.fxEnabled[fx.id] {
+			active = append(active, fx.name)
+		}
+	}
+	switch len(active) {
+	case 0:
+		return "CLEAN"
+	case 1:
+		return active[0]
+	default:
+		return fmt.Sprintf("%d ON", len(active))
+	}
+}
+
+func (br *BossRadio) applyFX(id string) error {
+	if id == "" {
+		for k := range br.fxEnabled {
+			delete(br.fxEnabled, k)
+		}
+	} else {
+		valid := false
+		for _, fx := range fxDefs {
+			if fx.id == id {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return nil
+		}
+		br.fxEnabled[id] = !br.fxEnabled[id]
+	}
+
+	if br.state == stateOn {
+		// Try live zero-dropout mpv IPC filter update first; fall back to restart.
+		if _, err := mpvIPC("set_property", "af", br.activeFilter()); err != nil {
+			if err := br.play(); err != nil {
+				return err
+			}
+		}
+	}
+
 	br.scrn.ClearText()
-	br.scrn.SetTextLine(2, "FX: "+fx.name)
+	br.scrn.SetTextLine(2, "FX: "+br.fxSummary())
 	br.scrn.Draw()
 	br.scrn.Freeze(350 * time.Millisecond)
 	return nil
@@ -249,6 +306,16 @@ func (br *BossRadio) webStatus() web.Status {
 		vol = -1
 	}
 
+	fxList := make([]web.FXOption, len(fxDefs))
+	for i, fx := range fxDefs {
+		fxList[i] = web.FXOption{
+			ID:      fx.id,
+			Name:    fx.name,
+			Desc:    fx.desc,
+			Enabled: br.fxEnabled[fx.id],
+		}
+	}
+
 	stn := br.stns[idx]
 	_, hasPlaylist := stn.(station.PlaylistProvider)
 	_, hasArchive := stn.(station.ArchiveProvider)
@@ -258,7 +325,8 @@ func (br *BossRadio) webStatus() web.Status {
 		StationIdx:  idx,
 		Volume:      vol,
 		Stations:    names,
-		FX:          fxModes[br.fxIdx].name,
+		FX:          br.fxSummary(),
+		FXList:      fxList,
 		HasPlaylist: hasPlaylist,
 		HasArchive:  hasArchive,
 	}
@@ -336,7 +404,7 @@ func (br *BossRadio) Run() error {
 	eventCh := make(chan events.Event)
 	webEventCh := make(chan events.Event)
 	webSelectCh := make(chan int)
-	webFXCh := make(chan struct{})
+	webFXCh := make(chan string)
 	webArchivePlayCh := make(chan station.ArchiveShow)
 	webArchiveLiveCh := make(chan struct{})
 	webArchiveCtrlCh := make(chan web.ArchiveControl)
@@ -431,9 +499,9 @@ func (br *BossRadio) Run() error {
 			}
 			webStatusCh <- br.webStatus()
 
-		case <-webFXCh:
-			log.Printf("got web FX cycle")
-			if err := br.cycleFX(); err != nil {
+		case fxID := <-webFXCh:
+			log.Printf("got web FX toggle %q", fxID)
+			if err := br.applyFX(fxID); err != nil {
 				return err
 			}
 			webStatusCh <- br.webStatus()
@@ -567,18 +635,24 @@ func (br *BossRadio) play() error {
 	br.stop()
 
 	var cmd *exec.Cmd
+	af := br.activeFilter()
 	if br.activeArchive != nil {
 		_ = os.Remove(mpvSocketPath)
 		args := []string{"--no-video", "--input-ipc-server=" + mpvSocketPath}
-		if af := fxModes[br.fxIdx].filter; af != "" {
+		if af != "" {
 			args = append(args, "--af="+af)
 		}
 		args = append(args, br.activeArchive.StreamURLs...)
 		cmd = exec.Command("mpv", args...)
 	} else {
 		cmd = stn.StreamCmd()
-		if af := fxModes[br.fxIdx].filter; af != "" && filepath.Base(cmd.Path) == "mpv" {
-			args := append([]string{"--af=" + af}, cmd.Args[1:]...)
+		if filepath.Base(cmd.Path) == "mpv" {
+			_ = os.Remove(mpvSocketPath)
+			args := []string{"--input-ipc-server=" + mpvSocketPath}
+			if af != "" {
+				args = append(args, "--af="+af)
+			}
+			args = append(args, cmd.Args[1:]...)
 			cmd = exec.Command(cmd.Path, args...)
 		}
 	}
